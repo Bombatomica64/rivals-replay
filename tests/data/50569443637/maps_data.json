@@ -1,0 +1,87 @@
+{
+ "schema_version": 1,
+ "updated_at": "2026-09-24T04:14:55.621831+00:00",
+ "world_units": "cm",
+ "pixel_origin": "top_left",
+ "transform_convention": "pixel_edges",
+ "images_pretransformed": true,
+ "maps": {
+  "TokyoH01": {
+   "name": "TokyoH01",
+   "status": "approved",
+   "quality": "high_resolution",
+   "renderer": "unreal",
+   "default_view": "unreal",
+   "views": [
+    {
+     "id": "unreal",
+     "image": "/maps/tokyoh01/319f11e2c0cd176c485cb485.webp",
+     "original_image": "/maps/tokyoh01/6f4717b2c25b0a5f54fc6e65.png",
+     "original_sha256": "6f4717b2c25b0a5f54fc6e65a6bf9f2f5963e90ff788cf0d36e38f9ef65f34cf",
+     "width": 3531,
+     "height": 2541,
+     "pixels_per_metre": 11.0,
+     "world_to_pixel": [
+      [
+       0.11,
+       0.0,
+       1865.4278144836426
+      ],
+      [
+       0.0,
+       0.11,
+       963.3879718780518
+      ]
+     ],
+     "pixel_to_world": [
+      [
+       9.090909090909092,
+       0.0,
+       -16958.434677124023
+      ],
+      [
+       0.0,
+       9.090909090909092,
+       -8758.072471618652
+      ]
+     ],
+     "orientation": {
+      "rotation_deg": 0,
+      "flip_x": false,
+      "flip_y": true
+     },
+     "sha256": "319f11e2c0cd176c485cb485eeec40827580be6f93430c79272602f07c05fd1d"
+    }
+   ],
+   "map_ids": [
+    1034,
+    1230,
+    1388
+   ],
+   "match_map_ids": [
+    1034,
+    1230,
+    1388
+   ],
+   "submap_ids": [],
+   "reference_z_cm": 225.9
+  }
+ },
+ "map_catalog": {
+  "TokyoH01": {
+   "map_ids": [
+    1034,
+    1230,
+    1388
+   ],
+   "match_map_ids": [
+    1034,
+    1230,
+    1388
+   ],
+   "submap_ids": [],
+   "reference_z_cm": 225.9,
+   "render_available": true
+  }
+ }
+}

@@ -1,0 +1,344 @@
+"""Turn a decoded replay (manifest + chunks) into per-player coaching data."""
+
+from __future__ import annotations
+
+import math
+from bisect import bisect_right
+from dataclasses import dataclass, field
+
+from .heroes import hero_name
+from .rrv3 import Kind, read_chunk_file
+from .source import Replay
+
+# Same rules the viewer uses (manifest decode_options / playback-*.js).
+MOVEMENT_GAP_S = 1.6  # a position older than this is "unknown"
+INTERP_MAX_DT = 0.5
+DISCONTINUITY_CM_S = 15000.0
+
+
+def clock(t: float | None) -> str | None:
+    if t is None:
+        return None
+    t = max(0.0, t)
+    return f"{int(t // 60):02d}:{int(t % 60):02d}"
+
+
+@dataclass
+class Track:
+    pos_t: list[float] = field(default_factory=list)
+    x: list[float] = field(default_factory=list)
+    y: list[float] = field(default_factory=list)
+    z: list[float] = field(default_factory=list)
+    seg: list[int] = field(default_factory=list)
+    actor: list[int] = field(default_factory=list)
+    energy_t: list[float] = field(default_factory=list)
+    energy_v: list[float] = field(default_factory=list)
+
+
+@dataclass
+class Player:
+    index: int
+    uid: str
+    name: str
+    camp: int
+    heroes: list[tuple[float, int]]  # (time_s, hero_id)
+    deaths: list[list[float]]  # [death_t, pos_observed_t, x, y, z]
+    revivals: list[tuple[float, float]]  # (death_t, revive_t)
+    track: Track
+
+    def hero_at(self, t: float) -> int | None:
+        if not self.heroes:
+            return None
+        i = bisect_right([h[0] for h in self.heroes], t) - 1
+        return self.heroes[max(i, 0)][1]
+
+    def revive_after(self, death_t: float) -> float | None:
+        return next((r for d, r in self.revivals if abs(d - death_t) < 0.25), None)
+
+    def alive_at(self, t: float) -> bool:
+        # Dead from each death until its revival; a death with no revival (match end) lasts forever.
+        for d in self.deaths:
+            if d[0] <= t < (self.revive_after(d[0]) or math.inf):
+                return False
+        return True
+
+    def pos_at(self, t: float, require_alive: bool = True) -> tuple[float, float, float] | None:
+        if require_alive and not self.alive_at(t):
+            return None
+        tr = self.track
+        i = bisect_right(tr.pos_t, t) - 1
+        if i < 0 or t - tr.pos_t[i] > MOVEMENT_GAP_S:
+            return None
+        x, y, z = tr.x[i], tr.y[i], tr.z[i]
+        if i + 1 < len(tr.pos_t):
+            t0, t1 = tr.pos_t[i], tr.pos_t[i + 1]
+            if 0 < t1 - t0 <= INTERP_MAX_DT and tr.seg[i] == tr.seg[i + 1]:
+                dx, dy, dz = tr.x[i + 1] - x, tr.y[i + 1] - y, tr.z[i + 1] - z
+                if math.hypot(dx, dy, dz) <= DISCONTINUITY_CM_S * (t1 - t0):
+                    f = (t - t0) / (t1 - t0)
+                    x, y, z = x + dx * f, y + dy * f, z + dz * f
+        return (x, y, z)
+
+    def energy_at(self, t: float) -> float | None:
+        i = bisect_right(self.track.energy_t, t) - 1
+        return None if i < 0 else self.track.energy_v[i]
+
+
+def dist_m(a, b) -> float | None:
+    """Horizontal (x/y) distance in metres; positions are Unreal centimetres."""
+    if a is None or b is None:
+        return None
+    return round(math.hypot(a[0] - b[0], a[1] - b[1]) / 100.0, 2)
+
+
+def _merge(dst_t: list, dst_cols: list[list], t: list, cols: list[list]) -> None:
+    """Append samples, dropping ones already present (chunks repeat the last sample of the previous chunk)."""
+    last = dst_t[-1] if dst_t else -math.inf
+    for k, tk in enumerate(t):
+        if tk <= last:
+            continue
+        dst_t.append(tk)
+        for d, c in zip(dst_cols, cols):
+            d.append(c[k])
+        last = tk
+
+
+class Match:
+    def __init__(self, replay: Replay):
+        self.replay = replay
+        m = replay.manifest
+        self.manifest = m
+        self.duration = float(m["duration_s"])
+        viewer = m["viewer"]
+        self.players: list[Player] = []
+        for i, mp in enumerate(m["players"]):
+            vp = viewer["players"][i]
+            if str(vp["uid"]) != str(mp["uid"]):
+                raise ValueError("manifest players and viewer players are out of order")
+            heroes = [(float(t), int(h)) for t, h in vp.get("observed_heroes", [])]
+            if not heroes and vp.get("first_track_hero"):
+                heroes = [(0.0, int(vp["first_track_hero"]))]
+            self.players.append(Player(
+                index=i, uid=str(mp["uid"]), name=mp["name"], camp=int(mp["camp"]), heroes=heroes,
+                deaths=[list(map(float, d)) for d in vp.get("deaths", [])],
+                revivals=[(float(r[1]), float(r[0])) for r in vp.get("revivals", []) if len(r) >= 2],
+                track=Track(),
+            ))
+        # Events: the viewer merges manifest.timeline with viewer.events, de-duplicated by id.
+        events = {e["id"]: e for e in m.get("timeline", [])}
+        events.update({e["id"]: e for e in viewer.get("events", [])})
+        events.update({e["id"]: e for e in viewer.get("intervals", [])})
+        self.events = sorted(events.values(), key=lambda e: e["time_s"])
+        self._load_chunks()
+        self.map_info = self._map_info()
+
+    def _load_chunks(self) -> None:
+        for path in self.replay.chunk_paths:
+            chunk = read_chunk_file(path)
+            for idx, secs in chunk.by_player().items():
+                if idx >= len(self.players):
+                    continue
+                tr = self.players[idx].track
+                if Kind.POS_T in secs:
+                    cols = [secs[k].values() for k in (Kind.POS_X, Kind.POS_Y, Kind.POS_Z, Kind.POS_SEG, Kind.POS_ACTOR)]
+                    _merge(tr.pos_t, [tr.x, tr.y, tr.z, tr.seg, tr.actor], secs[Kind.POS_T].values(), cols)
+                if Kind.ENERGY_T in secs:
+                    _merge(tr.energy_t, [tr.energy_v], secs[Kind.ENERGY_T].values(), [secs[Kind.ENERGY_V].values()])
+
+    def _map_info(self) -> dict:
+        info = {"map_id": self.manifest.get("map_id"), "asset_name": None, "image_url": None}
+        for e in self.events:
+            if e["kind"] == "map_load":
+                info["asset_name"] = e["payload"].get("asset_name")
+                break
+        maps = self.replay.maps
+        if not maps:
+            return info
+        names = [k for k, v in maps.get("map_catalog", {}).items() if info["map_id"] in v.get("map_ids", [])]
+        if len(names) != 1:
+            return info
+        mp = maps["maps"].get(names[0]) or {}
+        view = next((v for v in mp.get("views", []) if v.get("id") == mp.get("default_view")), None)
+        info["catalog_name"] = names[0]
+        if view:
+            info["image_url"] = "https://cdn.rivalsdata.com" + view["image"]
+            info["image_size"] = [view["width"], view["height"]]
+            info["world_to_pixel"] = view["world_to_pixel"]
+        return info
+
+    def to_pixel(self, p) -> tuple[float, float] | None:
+        w = self.map_info.get("world_to_pixel")
+        if p is None or not w:
+            return None
+        return (round(w[0][0] * p[0] + w[0][1] * p[1] + w[0][2], 1), round(w[1][0] * p[0] + w[1][1] * p[1] + w[1][2], 1))
+
+    def find_player(self, who: str) -> Player:
+        for p in self.players:
+            if p.uid == who:
+                return p
+        matches = [p for p in self.players if p.name.lower() == who.lower()]
+        if len(matches) == 1:
+            return matches[0]
+        names = ", ".join(f"{p.name} ({p.uid})" for p in self.players)
+        raise KeyError(f"player {who!r} not found in this match; players: {names}")
+
+    def by_uid(self, uid) -> Player | None:
+        return next((p for p in self.players if p.uid == str(uid)), None)
+
+    def teammates(self, player: Player) -> list[Player]:
+        return [p for p in self.players if p.camp == player.camp and p is not player]
+
+    def enemies(self, player: Player) -> list[Player]:
+        return [p for p in self.players if p.camp != player.camp]
+
+    def centroid(self, players: list[Player], t: float):
+        """Mean position of the given players that are alive with a known position at t; (centroid, how many)."""
+        pts = [q for q in (p.pos_at(t) for p in players) if q is not None]
+        if not pts:
+            return None, 0
+        n = len(pts)
+        return (sum(q[0] for q in pts) / n, sum(q[1] for q in pts) / n, sum(q[2] for q in pts) / n), n
+
+
+def _r(v, nd=1):
+    return None if v is None else round(v, nd)
+
+
+def _xyz(p):
+    return None if p is None else {"x": _r(p[0]), "y": _r(p[1]), "z": _r(p[2])}
+
+
+def analyze(match: Match, player: Player, interval: float = 1.0) -> dict:
+    mates = match.teammates(player)
+    foes = match.enemies(player)
+
+    def nearest(group: list[Player], t: float, origin):
+        best = None
+        for q in group:
+            d = dist_m(origin, q.pos_at(t))
+            if d is not None and (best is None or d < best[1]):
+                best = (q, d)
+        return best
+
+    # Deaths, joined with the kill feed.
+    kills_on_me = [e for e in match.events if e["kind"] == "kill" and str(e["payload"].get("target_uid")) == player.uid]
+    deaths = []
+    for d in player.deaths:
+        t = d[0]
+        pos = (d[2], d[3], d[4]) if len(d) >= 5 else player.pos_at(t - 0.05, require_alive=False)
+        kill = min(kills_on_me, key=lambda e: abs(e["time_s"] - t), default=None)
+        if kill and abs(kill["time_s"] - t) > 1.0:
+            kill = None
+        kp = kill["payload"] if kill else {}
+        killer = match.by_uid(kp.get("source_uid")) if kill else None
+        # Positions of others at the moment just before the death.
+        t_probe = t - 0.05
+        killer_pos = killer.pos_at(t_probe) if killer and killer is not player else None
+        near = nearest(mates, t_probe, pos)
+        cen, n_cen = match.centroid(mates, t_probe)
+        revive = player.revive_after(t)
+        deaths.append({
+            "time_s": round(t, 2), "clock": clock(t),
+            "hero": hero_name(player.hero_at(t)),
+            "killer_name": kp.get("source_name"), "killer_uid": kp.get("source_uid"),
+            "killer_hero": hero_name(kp.get("source_hero_id")) if kp.get("source_hero_id") else None,
+            "kill_reason": kp.get("kill_reason"),
+            "position": _xyz(pos), "pixel": match.to_pixel(pos),
+            "killer_position": _xyz(killer_pos), "distance_to_killer_m": dist_m(pos, killer_pos),
+            "nearest_teammate": near[0].name if near else None,
+            "nearest_teammate_hero": hero_name(near[0].hero_at(t)) if near else None,
+            "nearest_teammate_m": near[1] if near else None,
+            "teammates_alive": sum(q.alive_at(t_probe) for q in mates), "centroid_teammates": n_cen,
+            "team_centroid": _xyz(cen), "distance_to_team_centroid_m": dist_m(pos, cen),
+            "nearest_enemy_m": (nearest(foes, t_probe, pos) or (None, None))[1],
+            "ult_charge": _r(player.energy_at(t)),
+            "revived_at_s": _r(revive, 2),
+        })
+
+    kills = []
+    for e in match.events:
+        p = e["payload"]
+        if e["kind"] == "kill" and str(p.get("source_uid")) == player.uid and str(p.get("target_uid")) != player.uid:
+            t = e["time_s"]
+            pos = player.pos_at(t, require_alive=False)
+            victim = match.by_uid(p.get("target_uid"))
+            vpos = victim.pos_at(t - 0.05, require_alive=False) if victim else None
+            kills.append({"time_s": round(t, 2), "clock": clock(t), "hero": hero_name(p.get("source_hero_id")),
+                          "victim_name": p.get("target_name"), "victim_uid": p.get("target_uid"),
+                          "victim_hero": hero_name(p.get("target_hero_id")), "kill_reason": p.get("kill_reason"),
+                          "position": _xyz(pos), "victim_position": _xyz(vpos), "distance_m": dist_m(pos, vpos)})
+
+    ults = []
+    for e in match.events:
+        p = e["payload"]
+        if e["kind"] != "ultimate" or str(p.get("uid")) != player.uid:
+            continue
+        t0 = float(p.get("start_s", e["time_s"]))
+        t1 = p.get("end_s")
+        pos = player.pos_at(t0)
+        cen, n_cen = match.centroid(mates, t0)
+        ecen, _ = match.centroid(foes, t0)
+        ults.append({
+            "start_s": round(t0, 2), "clock": clock(t0), "end_s": _r(t1, 2),
+            "duration_s": _r(float(t1) - t0, 2) if t1 is not None else None,
+            "hero": p.get("hero_name") or hero_name(p.get("hero_id")), "ability_id": p.get("ability_id"),
+            "charge_before": _r(player.energy_at(t0 - 0.05)),
+            "position": _xyz(pos), "pixel": match.to_pixel(pos),
+            "teammates_alive": sum(q.alive_at(t0) for q in mates), "centroid_teammates": n_cen,
+            "distance_to_team_centroid_m": dist_m(pos, cen),
+            "enemies_alive": sum(q.alive_at(t0) for q in foes), "distance_to_enemy_centroid_m": dist_m(pos, ecen),
+        })
+
+    # Resampled timeline.
+    timeline = []
+    steps = int(match.duration // interval) + 1
+    for k in range(steps):
+        t = round(k * interval, 3)
+        pos = player.pos_at(t)
+        cen, n_cen = match.centroid(mates, t)
+        ecen, _ = match.centroid(foes, t)
+        px = match.to_pixel(pos)
+        timeline.append({
+            "time_s": t, "clock": clock(t), "alive": player.alive_at(t), "hero": hero_name(player.hero_at(t)),
+            "x": _r(pos and pos[0]), "y": _r(pos and pos[1]), "z": _r(pos and pos[2]),
+            "px": px and px[0], "py": px and px[1],
+            "ult_charge": _r(player.energy_at(t)),
+            "team_centroid_x": _r(cen and cen[0]), "team_centroid_y": _r(cen and cen[1]),
+            "teammates_alive": sum(q.alive_at(t) for q in mates), "centroid_teammates": n_cen,
+            "distance_to_team_centroid_m": dist_m(pos, cen),
+            "nearest_teammate_m": (nearest(mates, t, pos) or (None, None))[1],
+            "distance_to_enemy_centroid_m": dist_m(pos, ecen),
+        })
+
+    tr = player.track
+    raw_positions = [{"time_s": round(t, 3), "x": _r(x), "y": _r(y), "z": _r(z), "segment": s, "actor": a}
+                     for t, x, y, z, s, a in zip(tr.pos_t, tr.x, tr.y, tr.z, tr.seg, tr.actor)]
+    ult_charge = [{"time_s": round(t, 3), "charge": _r(v, 2)} for t, v in zip(tr.energy_t, tr.energy_v)]
+
+    def roster(group):
+        return [{"name": q.name, "uid": q.uid, "heroes": sorted({hero_name(h) or "" for _, h in q.heroes})} for q in group]
+
+    m = match.manifest
+    return {
+        "match": {
+            "label": match.replay.label, "duration_s": round(match.duration, 2), "duration": clock(match.duration),
+            "objective_mode": m.get("objective_mode"), "map": match.map_info,
+            "game_branch": m.get("branch"), "decoder_version": m.get("decoder_version"),
+            "coordinate_units": "Unreal world centimetres (x, y, z); distances are horizontal, in metres",
+            "time_base": "seconds since replay start; 'clock' is mm:ss of the same value (matches the viewer)",
+        },
+        "player": {"name": player.name, "uid": player.uid, "camp": player.camp,
+                   "hero_timeline": [{"time_s": round(t, 2), "hero": hero_name(h)} for t, h in player.heroes]},
+        "teammates": roster(mates), "enemies": roster(foes),
+        "summary": {"deaths": len(deaths), "kills": len(kills), "ults": len(ults),
+                    "avg_distance_to_team_centroid_m": _avg([r["distance_to_team_centroid_m"] for r in timeline]),
+                    "avg_nearest_teammate_at_death_m": _avg([d["nearest_teammate_m"] for d in deaths])},
+        "deaths": deaths, "kills": kills, "ult_usage": ults,
+        "timeline_interval_s": interval, "timeline": timeline,
+        "ult_charge": ult_charge, "positions_raw": raw_positions,
+    }
+
+
+def _avg(vals):
+    vals = [v for v in vals if v is not None]
+    return round(sum(vals) / len(vals), 2) if vals else None
