@@ -14,6 +14,10 @@ from .source import Replay
 MOVEMENT_GAP_S = 1.6  # a position older than this is "unknown"
 INTERP_MAX_DT = 0.5
 DISCONTINUITY_CM_S = 15000.0
+LIVE_MATCH_STATE = 4  # PyLevelComponent.MatchState: 2 = hero select, 3 = setup (doors closed), 4 = in play, 5+ = round over
+RESPAWN_S = 10.0  # viewer: a death without a revival record counts as over after 10 s
+RESPAWN_WALK_S = 15.0  # spacing stats also reported without the first N s after each revival
+SPACING_STEP_S = 0.5
 
 
 def clock(t: float | None) -> str | None:
@@ -56,9 +60,10 @@ class Player:
         return next((r for d, r in self.revivals if abs(d - death_t) < 0.25), None)
 
     def alive_at(self, t: float) -> bool:
-        # Dead from each death until its revival; a death with no revival (match end) lasts forever.
+        # Dead from each death until its recorded revival. Some deaths have no revival record; like the
+        # viewer, treat those as lasting RESPAWN_S (every recorded revival in the data is death + 10 s).
         for d in self.deaths:
-            if d[0] <= t < (self.revive_after(d[0]) or math.inf):
+            if d[0] <= t < (self.revive_after(d[0]) or d[0] + RESPAWN_S):
                 return False
         return True
 
@@ -82,6 +87,20 @@ class Player:
     def energy_at(self, t: float) -> float | None:
         i = bisect_right(self.track.energy_t, t) - 1
         return None if i < 0 else self.track.energy_v[i]
+
+
+def ahead_m(pos, team_c, enemy_c) -> float | None:
+    """How far pos is in front of the team centroid, along the team-centroid -> enemy-centroid axis (x/y, metres).
+
+    Positive = closer to the enemy than his team is; negative = behind his team.
+    """
+    if pos is None or team_c is None or enemy_c is None:
+        return None
+    ax, ay = enemy_c[0] - team_c[0], enemy_c[1] - team_c[1]
+    n = math.hypot(ax, ay)
+    if n < 1.0:
+        return None
+    return round(((pos[0] - team_c[0]) * ax + (pos[1] - team_c[1]) * ay) / n / 100.0, 2)
 
 
 def dist_m(a, b) -> float | None:
@@ -131,6 +150,29 @@ class Match:
         self.events = sorted(events.values(), key=lambda e: e["time_s"])
         self._load_chunks()
         self.map_info = self._map_info()
+        self.live = self._live_intervals()
+
+    def _live_intervals(self) -> list[tuple[float, float]]:
+        """Intervals where a round is in play (MatchState == 4); the whole replay if the events are missing."""
+        out, start = [], None
+        for e in self.events:
+            p = e.get("payload", {})
+            if e["kind"] != "phase_changed" or p.get("source") != "PyLevelComponent.MatchState":
+                continue
+            if p.get("to") == LIVE_MATCH_STATE and start is None:
+                start = e["time_s"]
+            elif p.get("to") != LIVE_MATCH_STATE and start is not None:
+                out.append((start, e["time_s"]))
+                start = None
+        if start is not None:
+            out.append((start, self.duration))
+        return out or [(0.0, self.duration)]
+
+    def is_live(self, t: float) -> bool:
+        return any(a <= t < b for a, b in self.live)
+
+    def live_seconds(self, a: float, b: float) -> float:
+        return sum(max(0.0, min(b, y) - max(a, x)) for x, y in self.live)
 
     def _load_chunks(self) -> None:
         for path in self.replay.chunk_paths:
@@ -236,6 +278,7 @@ def analyze(match: Match, player: Player, interval: float = 1.0) -> dict:
         killer_pos = killer.pos_at(t_probe) if killer and killer is not player else None
         near = nearest(mates, t_probe, pos)
         cen, n_cen = match.centroid(mates, t_probe)
+        ecen, _ = match.centroid(foes, t_probe)
         revive = player.revive_after(t)
         deaths.append({
             "time_s": round(t, 2), "clock": clock(t),
@@ -250,6 +293,8 @@ def analyze(match: Match, player: Player, interval: float = 1.0) -> dict:
             "nearest_teammate_m": near[1] if near else None,
             "teammates_alive": sum(q.alive_at(t_probe) for q in mates), "centroid_teammates": n_cen,
             "team_centroid": _xyz(cen), "distance_to_team_centroid_m": dist_m(pos, cen),
+            "enemy_centroid": _xyz(ecen), "distance_to_enemy_centroid_m": dist_m(pos, ecen),
+            "ahead_of_team_m": ahead_m(pos, cen, ecen),
             "nearest_enemy_m": (nearest(foes, t_probe, pos) or (None, None))[1],
             "ult_charge": _r(player.energy_at(t)),
             "revived_at_s": _r(revive, 2),
@@ -287,6 +332,7 @@ def analyze(match: Match, player: Player, interval: float = 1.0) -> dict:
             "teammates_alive": sum(q.alive_at(t0) for q in mates), "centroid_teammates": n_cen,
             "distance_to_team_centroid_m": dist_m(pos, cen),
             "enemies_alive": sum(q.alive_at(t0) for q in foes), "distance_to_enemy_centroid_m": dist_m(pos, ecen),
+            "ahead_of_team_m": ahead_m(pos, cen, ecen),
         })
 
     # Resampled timeline.
@@ -299,7 +345,8 @@ def analyze(match: Match, player: Player, interval: float = 1.0) -> dict:
         ecen, _ = match.centroid(foes, t)
         px = match.to_pixel(pos)
         timeline.append({
-            "time_s": t, "clock": clock(t), "alive": player.alive_at(t), "hero": hero_name(player.hero_at(t)),
+            "time_s": t, "clock": clock(t), "live": match.is_live(t), "alive": player.alive_at(t),
+            "hero": hero_name(player.hero_at(t)),
             "x": _r(pos and pos[0]), "y": _r(pos and pos[1]), "z": _r(pos and pos[2]),
             "px": px and px[0], "py": px and px[1],
             "ult_charge": _r(player.energy_at(t)),
@@ -308,6 +355,7 @@ def analyze(match: Match, player: Player, interval: float = 1.0) -> dict:
             "distance_to_team_centroid_m": dist_m(pos, cen),
             "nearest_teammate_m": (nearest(mates, t, pos) or (None, None))[1],
             "distance_to_enemy_centroid_m": dist_m(pos, ecen),
+            "ahead_of_team_m": ahead_m(pos, cen, ecen),
         })
 
     tr = player.track
@@ -318,6 +366,7 @@ def analyze(match: Match, player: Player, interval: float = 1.0) -> dict:
     def roster(group):
         return [{"name": q.name, "uid": q.uid, "heroes": sorted({hero_name(h) or "" for _, h in q.heroes})} for q in group]
 
+    spacing = team_spacing(match, player)
     m = match.manifest
     return {
         "match": {
@@ -328,15 +377,72 @@ def analyze(match: Match, player: Player, interval: float = 1.0) -> dict:
             "time_base": "seconds since replay start; 'clock' is mm:ss of the same value (matches the viewer)",
         },
         "player": {"name": player.name, "uid": player.uid, "camp": player.camp,
-                   "hero_timeline": [{"time_s": round(t, 2), "hero": hero_name(h)} for t, h in player.heroes]},
+                   "hero_timeline": [{"time_s": round(t, 2), "hero": hero_name(h)} for t, h in player.heroes],
+                   "hero_time": hero_time(match, player)},
+        "live_intervals": [{"start_s": round(a, 2), "end_s": round(b, 2), "start": clock(a), "end": clock(b)}
+                           for a, b in match.live],
+        "team_spacing": spacing,
         "teammates": roster(mates), "enemies": roster(foes),
         "summary": {"deaths": len(deaths), "kills": len(kills), "ults": len(ults),
-                    "avg_distance_to_team_centroid_m": _avg([r["distance_to_team_centroid_m"] for r in timeline]),
+                    "avg_distance_to_team_centroid_m": spacing[0]["avg_distance_to_team_centroid_m"],  # live + alive only
                     "avg_nearest_teammate_at_death_m": _avg([d["nearest_teammate_m"] for d in deaths])},
         "deaths": deaths, "kills": kills, "ult_usage": ults,
         "timeline_interval_s": interval, "timeline": timeline,
         "ult_charge": ult_charge, "positions_raw": raw_positions,
     }
+
+
+def hero_time(match: Match, player: Player) -> list[dict]:
+    """Collapsed hero segments: wall-clock seconds from first observation to the next hero, and in-play seconds."""
+    segs: list[list] = []
+    for t, h in player.heroes:
+        if not segs or segs[-1][1] != h:
+            segs.append([t, h])
+    out = []
+    for i, (t, h) in enumerate(segs):
+        end = segs[i + 1][0] if i + 1 < len(segs) else match.duration
+        out.append({"hero": hero_name(h), "from_s": round(t, 2), "to_s": round(end, 2), "from": clock(t), "to": clock(end),
+                    "seconds": round(end - t, 1), "live_seconds": round(match.live_seconds(t, end), 1)})
+    return out
+
+
+def team_spacing(match: Match, player: Player) -> list[dict]:
+    """For the player and each teammate: average distance to the centroid of *their* other teammates, and average
+    ahead_of_team_m, over live (in-play) time while alive with a known position, sampled every SPACING_STEP_S."""
+    rows = []
+    for q in sorted([player, *match.teammates(player)], key=lambda q: q is not player):
+        others, foes = match.teammates(q), match.enemies(q)
+        dist, dist_fresh, ahead, unknown = [], [], [], 0
+        revives = [r for _, r in q.revivals]
+        for k in range(int(match.duration / SPACING_STEP_S) + 1):
+            t = k * SPACING_STEP_S
+            if not match.is_live(t) or not q.alive_at(t):
+                continue
+            pos = q.pos_at(t)
+            if pos is None:
+                unknown += 1
+                continue
+            cen, _ = match.centroid(others, t)
+            d = dist_m(pos, cen)
+            if d is None:
+                continue
+            dist.append(d)
+            if not any(0 <= t - r < RESPAWN_WALK_S for r in revives):
+                dist_fresh.append(d)
+            a = ahead_m(pos, cen, match.centroid(foes, t)[0])
+            if a is not None:
+                ahead.append(a)
+        rows.append({
+            "name": q.name, "uid": q.uid, "is_player": q is player,
+            "heroes": [h["hero"] for h in hero_time(match, q)],
+            "deaths": len(q.deaths),
+            "avg_distance_to_team_centroid_m": _avg(dist),
+            "avg_distance_excl_respawn_walk_m": _avg(dist_fresh),
+            "avg_ahead_of_team_m": _avg(ahead),
+            "seconds_sampled": round(len(dist) * SPACING_STEP_S, 1),
+            "seconds_alive_without_position": round(unknown * SPACING_STEP_S, 1),
+        })
+    return rows
 
 
 def _avg(vals):

@@ -55,6 +55,7 @@ after 7 days, so keep the cache (or copy the folder) for matches you want to com
 | `ult_usage.csv` | start/end, hero, ability id, charge before, position, teammates/enemies alive, distance to both centroids |
 | `ult_charge.csv` | every recorded change of ult charge (0–100) |
 | `kills.csv` | the player's kills with victim, positions and distance |
+| `team_spacing.csv` | the player and each teammate: average distance to their teammates' centroid and average `ahead_of_team_m`, over live time while alive (also without the first 15 s after each respawn) |
 | `positions_raw.csv` | the full-rate position track (~20 Hz; `--no-raw` skips it) |
 
 Conventions:
@@ -65,6 +66,14 @@ Conventions:
 - "Team centroid" is the mean position of the player's **teammates, excluding the player**, that
   are alive and have a known position at that moment (`centroid_teammates` counts them;
   `teammates_alive` counts everyone alive).
+- `ahead_of_team_m`: the player's position minus the team centroid, projected on the unit vector from
+  the team centroid to the enemy centroid (alive enemies with a known position), in metres. Positive means
+  in front of his team, toward the enemy; negative means behind it.
+- "Live" time is when a round is in play (`PyLevelComponent.MatchState` = 4). Hero select, setup with
+  the spawn doors closed, and the gap between rounds are excluded from the spacing averages. `hero_time`
+  gives both wall-clock and live seconds per hero.
+- A death counts until its recorded revival. Some deaths have no revival record; like the viewer,
+  those end 10 s after the death (every recorded revival is death + 10 s).
 - A position is reported only if a sample exists within 1.6 s (the viewer's own rule). In between,
   it is interpolated within one movement segment, like the viewer does. While dead the position is empty.
 - `px`/`py` are pixel coordinates on the map image (`match.map.image_url`), using the
@@ -152,10 +161,10 @@ does not decode the export bundle.
 - `abilities.bundle` (cooldowns and per-ability activity, the same `RRV3` container, kinds 0–43) and
   the `stats`/`export` bundles are not parsed.
 - `kill_reason` is passed through raw (values seen: 1, 65, 129); its bit meanings are unknown.
-- Some live stretches have no position samples, e.g. 421.9–480.6 s for bombatomica, which ends in
-  a hero swap (probably time in the spawn room), and 355.4–359.9 s straight after the Scarlet Witch
-  ult, followed by a new movement segment about 27 m away. Those rows have an empty position, as in
-  the viewer.
+- Some stretches have no position samples. For bombatomica: 421.9–480.6 s is the gap between rounds
+  (round 1 ends at 421.2 s, round 2 setup, hero swap at 480.6 s); 355.4–359.9 s, straight after the
+  Scarlet Witch ult, is a live gap followed by a new movement segment about 27 m away. Those rows have
+  an empty position, as in the viewer.
 - Right after the ult, charge reads 0 → 0.3 → 50. That is what the replay holds; the jump to 50 is
   probably a game mechanic, not checked.
 - The manifest's own `warnings` say the upstream decoder is "best-effort"; the tool reports what
