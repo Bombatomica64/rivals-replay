@@ -18,6 +18,7 @@ CSV_TABLES = {
     "kills": "kills",
     "ult_usage": "ult_usage",
     "ult_charge": "ult_charge",
+    "team_spacing": "team_spacing",
     "positions_raw": "positions_raw",
 }
 

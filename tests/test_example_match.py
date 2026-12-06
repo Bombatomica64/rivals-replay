@@ -87,6 +87,31 @@ class ExampleMatch(unittest.TestCase):
         w, h = self.report["match"]["map"]["image_size"]
         self.assertTrue(0 <= alive["px"] <= w and 0 <= alive["py"] <= h)
 
+    def test_live_intervals_and_hero_time(self):
+        live = [(round(a), round(b)) for a, b in self.match.live]
+        self.assertEqual(live, [(181, 421), (509, 553)])
+        heroes = {h["hero"]: h["live_seconds"] for h in self.report["player"]["hero_time"]}
+        self.assertEqual(set(heroes), {"Scarlet Witch", "Mister Fantastic"})
+        self.assertAlmostEqual(heroes["Scarlet Witch"], 240.1, delta=0.5)
+        self.assertAlmostEqual(heroes["Mister Fantastic"], 44.3, delta=0.5)
+
+    def test_death_without_revival_record_ends_after_respawn(self):
+        thomas = self.match.find_player("Thomas hagen")  # died at 221.8 s, no revival recorded
+        self.assertFalse(thomas.alive_at(225.0))
+        self.assertTrue(thomas.alive_at(235.0))
+
+    def test_ahead_of_team_and_team_spacing(self):
+        deaths = self.report["deaths"]
+        # 03:51 he died behind his team; 06:14 far in front of it.
+        self.assertLess(deaths[1]["ahead_of_team_m"], 0)
+        self.assertGreater(deaths[4]["ahead_of_team_m"], 20)
+        spacing = self.report["team_spacing"]
+        self.assertEqual(len(spacing), 6)
+        self.assertTrue(spacing[0]["is_player"])
+        for row in spacing:  # everyone is sampled for most of the ~284 s of live play
+            self.assertGreater(row["seconds_sampled"], 150, row["name"])
+            self.assertIsNotNone(row["avg_distance_to_team_centroid_m"])
+
     def test_cli_writes_json_and_csv(self):
         with tempfile.TemporaryDirectory() as out:
             rc = main([str(DATA), "--player", UID, "--out", out, "--cache-dir", out, "--interval", "5"])
