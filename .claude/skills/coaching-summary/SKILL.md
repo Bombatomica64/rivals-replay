@@ -16,7 +16,7 @@ Everything comes from `report.json`: `result` (outcome, per-round sides and winn
 ### 1. Match overview
 - **Map & mode**: `match.map.catalog_name` / `asset_name` (`map_id`), `match.objective_mode`.
 - **Duration & live play**: `match.duration` (`duration_s`), each `live_intervals` entry (`start`–`end`), and total live seconds.
-- **Hero time**: from `player.hero_time` (`hero`, `from`–`to`, `seconds`, `live_seconds`). Note `hero_time` is per-stint (a hero played twice appears twice — sum `live_seconds` per hero; watch for brief Loki-copy stints if the player played Loki).
+- **Hero time**: `player.hero_totals` (per hero: `seconds`, `live_seconds`); `player.hero_time` has the individual stints (`from`–`to`). Loki copies are already removed from both and listed in `player.loki_copies`.
 - **Result (inferred)**: `result.outcome` (`win`/`loss`/`unknown`) and `result.rounds_won`–`rounds_lost`; each `result.rounds[]` has `team_battle_side`, `winner_battle_side`, `won`. The point score is not in the replay. Always mark the result as **inferred**.
 - **K/D/A vs final blows**: report `player.scoreboard` (`kills`/`deaths`/`assists`, `final_blows`, `damage`, `damage_taken`, `healing`) and say that `summary.kills` / `kills` are kill-feed **final blows** (should equal `scoreboard.final_blows`), not scoreboard kills. Report `null` stats as "not recorded".
 

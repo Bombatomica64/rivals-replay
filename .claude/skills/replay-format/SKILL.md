@@ -63,7 +63,7 @@ Gzip-compressed, all little-endian. Read via `rivals_replay.rrv3.read_chunk_file
 
 ## 3. Fetch flow & unparsed bundles
 
-- **CDN** (`cdn.rivalsdata.com/replays/[7d/]<32hex>/...` and `/maps/data.json`): unauthenticated GETs; `source.py` spaces requests by `0.5 s` and verifies chunk sha256 on download.
+- **CDN** (`cdn.rivalsdata.com/replays/[7d/]<32hex>/...` and `/maps/data.json`): unauthenticated GETs; `source.py` spaces requests by `0.5 s` and verifies chunk sha256 on download and when reading a local folder.
 - **API** (`api.rivalsdata.com/replays/prepare`): authenticated Bearer JWT + SSE `text/event-stream` (`queued` -> `running` -> `ready`/`failed`), returning either a CDN `manifest_url` or `/replays/<job_id>/manifest` (and `/replays/<job_id>/chunks/<n>` while live).
 - **Unparsed bundles** (`manifest["bundles"]`):
   - `abilities.bundle.gz`: same `RRV3` container, kinds `0–43` (cooldowns / per-ability activity).

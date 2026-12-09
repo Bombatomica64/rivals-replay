@@ -72,10 +72,16 @@ class _Http:
             if url.startswith(API) and e.code in (401, 403):
                 hint = " (the API needs a logged-in RivalsData session with replay access: pass --token)"
             raise SourceError(f"HTTP {e.code} for {url}{hint}: {body}") from None
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            reason = getattr(e, "reason", None) or e
+            raise SourceError(f"network error for {url}: {reason}") from None
 
     def get(self, url: str) -> bytes:
         with self.open(url) as r:
-            return r.read()
+            try:
+                return r.read()
+            except (TimeoutError, OSError) as e:
+                raise SourceError(f"network error reading {url}: {e}") from None
 
 
 @dataclass
@@ -112,9 +118,9 @@ def load_manifest(folder: Path) -> dict:
     raise SourceError(f"no manifest.json in {folder}")
 
 
-def _load_maps(folder: Path, cache: Path, http: _Http | None) -> dict | None:
+def _load_maps(folder: Path, cache: Path, http: _Http | None, refresh: bool = False) -> dict | None:
     for p in (folder / "maps_data.json", cache / "maps_data.json"):
-        if p.exists():
+        if p.exists() and not (refresh and http is not None):
             return json.loads(p.read_text())
     if http is None:
         return None
@@ -150,16 +156,19 @@ def _download_chunks(manifest: dict, folder: Path, http: _Http) -> None:
         tmp.replace(p)
 
 
-def _finish(folder: Path, manifest: dict, cache: Path, http: _Http | None, label: str) -> Replay:
+def _finish(folder: Path, manifest: dict, cache: Path, http: _Http | None, label: str,
+            refresh: bool = False) -> Replay:
     if http is not None:
-        _download_chunks(manifest, folder, http)
+        _download_chunks(manifest, folder, http)  # verifies sha256 of every chunk
     paths = []
     for i, c in enumerate(manifest["chunks"]):
         p = folder / _chunk_filename(i, c)
         if not p.exists():
             raise SourceError(f"missing chunk {p.name} in {folder}")
+        if http is None and c.get("sha256") and _sha256(p) != c["sha256"]:
+            raise SourceError(f"checksum mismatch for {p} (corrupt or from another replay)")
         paths.append(p)
-    return Replay(folder, manifest, paths, _load_maps(folder, cache, http), label)
+    return Replay(folder, manifest, paths, _load_maps(folder, cache, http, refresh), label)
 
 
 def from_folder(folder: str | Path, cache: Path | None = None) -> Replay:
@@ -180,35 +189,58 @@ def from_cdn_url(url: str, cache: Path | None = None, refresh: bool = False) -> 
     mpath = folder / "manifest.json"
     if refresh or not mpath.exists():
         mpath.write_bytes(http.get(f"{CDN}/replays/{key}/manifest.json"))
-    return _finish(folder, load_manifest(folder), cache, http, key.split("/")[-1])
+    return _finish(folder, load_manifest(folder), cache, http, key.split("/")[-1], refresh)
 
 
-def _prepare(match_id: str, http: _Http) -> dict:
-    """POST /replays/prepare and follow the text/event-stream until the job is ready."""
-    body = json.dumps({"replay_code": match_id}).encode()
-    resp = http.open(f"{API}/replays/prepare", data=body,
-                     extra={"Content-Type": "application/json", "Accept": "text/event-stream"}, timeout=600)
-    last = None
-    with resp:
-        if "text/event-stream" not in (resp.headers.get("Content-Type") or ""):
-            raise SourceError(f"prepare did not return an event stream: {resp.read(300)!r}")
-        buf: list[str] = []
+SSE_RECONNECTS = 3
+
+
+def _sse_events(resp):
+    """Yield the JSON payload of each server-sent event; a final block without a blank line still counts."""
+    if "text/event-stream" not in (resp.headers.get("Content-Type") or ""):
+        raise SourceError(f"prepare did not return an event stream: {resp.read(300)!r}")
+    buf: list[str] = []
+    try:
         for raw in resp:
             line = raw.decode("utf-8").rstrip("\r\n")
             if line.startswith("data:"):
                 buf.append(line[5:].lstrip())
-                continue
-            if line or not buf:
-                continue
-            ev = json.loads("\n".join(buf))
-            buf = []
-            last = ev
-            prog = ev.get("progress") or (ev.get("stream") or {}).get("available_s")
-            print(f"  prepare: {ev.get('state')} {prog if prog is not None else ''}", file=sys.stderr)
-            if ev.get("state") == "failed":
-                raise SourceError(f"replay preparation failed: {ev.get('error') or ev}")
-            if ev.get("state") == "ready":
-                return ev
+            elif not line and buf:
+                yield json.loads("\n".join(buf))
+                buf = []
+    except (TimeoutError, OSError):
+        pass  # dropped connection: the caller reconnects
+    if buf:
+        try:
+            yield json.loads("\n".join(buf))
+        except json.JSONDecodeError:
+            pass  # truncated by the drop
+
+
+def _prepare(match_id: str, http: _Http) -> dict:
+    """POST /replays/prepare and follow the text/event-stream until the job is ready.
+
+    If the stream ends early, reconnect with GET /replays/<job_id>/events (as the site does), a few times.
+    """
+    sse = {"Accept": "text/event-stream"}
+    body = json.dumps({"replay_code": match_id}).encode()
+    resp = http.open(f"{API}/replays/prepare", data=body, extra={"Content-Type": "application/json", **sse}, timeout=600)
+    last = None
+    for attempt in range(SSE_RECONNECTS + 1):
+        with resp:
+            for ev in _sse_events(resp):
+                last = ev
+                prog = ev.get("progress") or (ev.get("stream") or {}).get("available_s")
+                print(f"  prepare: {ev.get('state')} {prog if prog is not None else ''}", file=sys.stderr)
+                if ev.get("state") == "failed":
+                    raise SourceError(f"replay preparation failed: {ev.get('error') or ev}")
+                if ev.get("state") == "ready":
+                    return ev
+        job = str((last or {}).get("job_id", ""))
+        if attempt == SSE_RECONNECTS or not re.fullmatch(r"[a-f0-9-]{36}", job):
+            break
+        print(f"  prepare: stream ended, reconnecting ({attempt + 1}/{SSE_RECONNECTS})", file=sys.stderr)
+        resp = http.open(f"{API}/replays/{job}/events", extra=sse, timeout=600)
     raise SourceError(f"prepare stream ended before the replay was ready (last event: {last})")
 
 
@@ -228,6 +260,8 @@ def from_match_id(match_id: str, token: str | None, cookie: str | None = None,
         ev = _prepare(match_id, http)
         url = ev.get("manifest_url") or ""
         if CDN_FOLDER_RE.match(url):
+            if not re.search(r"/manifest(?:-\d{1,4})?\.json$", url):
+                url = url.rstrip("/") + "/manifest.json"  # a bare folder URL
             raw = http.get(url)
         elif re.fullmatch(r"[a-f0-9-]{36}", str(ev.get("job_id", ""))):
             raw = http.get(f"{API}/replays/{ev['job_id']}/manifest")
@@ -235,7 +269,7 @@ def from_match_id(match_id: str, token: str | None, cookie: str | None = None,
             raise SourceError(f"ready event without a usable manifest: {ev}")
         mpath.write_bytes(raw)
         (folder / "prepare.json").write_text(json.dumps(ev, indent=2))
-    return _finish(folder, load_manifest(folder), cache, http, match_id)
+    return _finish(folder, load_manifest(folder), cache, http, match_id, refresh)
 
 
 def resolve(source: str, token: str | None = None, cookie: str | None = None,

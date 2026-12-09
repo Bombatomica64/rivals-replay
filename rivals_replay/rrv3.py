@@ -91,8 +91,10 @@ class Section:
             fmt = "d"
         elif self.kind in _UINT32:
             fmt = "I"
-        elif self.kind in _FLOAT32 or self.dtype in (0, 2):
+        elif self.kind in _FLOAT32 or self.dtype == 0:
             fmt = "f"
+        elif self.dtype == 2:  # every dtype-2 section seen (kinds 4, 5, 12-14) is uint32
+            fmt = "I"
         else:
             fmt = "B"
         return list(struct.unpack(f"<{self.count}{fmt}", self.data))
@@ -116,8 +118,12 @@ class Chunk:
     def by_player(self) -> dict[int, dict[int, Section]]:
         out: dict[int, dict[int, Section]] = {}
         for s in self.sections:
-            if s.kind != Kind.JSON:
-                out.setdefault(s.player, {})[s.kind] = s
+            if s.kind == Kind.JSON:
+                continue
+            secs = out.setdefault(s.player, {})
+            if s.kind in secs:
+                raise ChunkError(f"duplicate section: player {s.player}, kind {s.kind}")
+            secs[s.kind] = s
         return out
 
 

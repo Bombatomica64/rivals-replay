@@ -40,7 +40,7 @@ Useful flags:
 
 Outputs are written to `<out>/<label>_<player>/` (sanitized folder name):
 
-- `report.json` — primary machine-readable output: `match`, `player` (`hero_timeline`, `hero_time`), `result`, `live_intervals`, `team_spacing`, `teammates`, `enemies` (each with `scoreboard`), `summary`, `deaths`, `kills`, `ult_usage`, `timeline`, `ult_charge`, and `positions_raw` (unless `--no-raw`).
+- `report.json` — primary machine-readable output: `match`, `player` (`scoreboard`, `hero_timeline`, `hero_time`, `hero_totals`, `loki_copies`), `result`, `live_intervals`, `team_spacing`, `teammates`, `enemies` (each with `scoreboard`), `summary`, `deaths`, `kills`, `ult_usage`, `timeline`, `ult_charge`, and `positions_raw` (unless `--no-raw`).
 - `deaths.csv`, `kills.csv`, `ult_usage.csv`, `team_spacing.csv` — compact per-event / per-teammate tables.
 - `timeline.csv`, `ult_charge.csv`, `positions_raw.csv` — dense time series (inspect selectively; `positions_raw.csv` can have thousands of rows).
 

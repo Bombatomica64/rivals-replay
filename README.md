@@ -38,8 +38,10 @@ Without a token, open the replay in the browser, copy the `manifest.json` URL fr
 tab and pass the folder URL instead.
 
 Downloads go to `~/.cache/rivals-replay/` (`--cache-dir`), one request at a time with 0.5 s
-between requests, each chunk checked against the manifest's sha256. A cached replay makes no
-requests at all. Only the files the viewer itself loads are fetched: `manifest.json`, the
+between requests, each chunk checked against the manifest's sha256 (local folders are checked too).
+A cached replay makes no requests at all; `--refresh` re-downloads the manifest and the map data.
+If the match-ID event stream drops, the tool reconnects to `/replays/<job_id>/events` up to 3 times.
+Network failures are reported as one-line errors. Only the files the viewer itself loads are fetched: `manifest.json`, the
 `*.v3.gz` chunks and `maps/data.json`. Folders under `/replays/7d/` look like they expire
 after 7 days, so keep the cache (or copy the folder) for matches you want to come back to.
 
@@ -81,7 +83,9 @@ Conventions:
   in front of his team, toward the enemy; negative means behind it.
 - "Live" time is when a round is in play (`PyLevelComponent.MatchState` = 4). Hero select, setup with
   the spawn doors closed, and the gap between rounds are excluded from the spacing averages. `hero_time`
-  gives both wall-clock and live seconds per hero.
+  gives both wall-clock and live seconds per stint, `hero_totals` the sum per hero.
+- Loki's ult copies another hero; the replay logs that as a hero swap. Those windows (`viewer.copies`)
+  are dropped from the hero timeline and listed in `player.loki_copies` instead.
 - A death counts until its recorded revival. Some deaths have no revival record; like the viewer,
   those end 10 s after the death (every recorded revival is death + 10 s).
 - A position is reported only if a sample exists within 1.6 s (the viewer's own rule). In between,

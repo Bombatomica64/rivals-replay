@@ -50,6 +50,8 @@ class Player:
     deaths: list[list[float]]  # [death_t, pos_observed_t, x, y, z]
     revivals: list[tuple[float, float]]  # (death_t, revive_t)
     track: Track
+    movement_gap_s: float = MOVEMENT_GAP_S  # from manifest decode_options when present
+    discontinuity_cm_s: float = DISCONTINUITY_CM_S
 
     def hero_at(self, t: float) -> int | None:
         if not self.heroes:
@@ -73,14 +75,14 @@ class Player:
             return None
         tr = self.track
         i = bisect_right(tr.pos_t, t) - 1
-        if i < 0 or t - tr.pos_t[i] > MOVEMENT_GAP_S:
+        if i < 0 or t - tr.pos_t[i] > self.movement_gap_s:
             return None
         x, y, z = tr.x[i], tr.y[i], tr.z[i]
         if i + 1 < len(tr.pos_t):
             t0, t1 = tr.pos_t[i], tr.pos_t[i + 1]
             if 0 < t1 - t0 <= INTERP_MAX_DT and tr.seg[i] == tr.seg[i + 1]:
                 dx, dy, dz = tr.x[i + 1] - x, tr.y[i + 1] - y, tr.z[i + 1] - z
-                if math.hypot(dx, dy, dz) <= DISCONTINUITY_CM_S * (t1 - t0):
+                if math.hypot(dx, dy, dz) <= self.discontinuity_cm_s * (t1 - t0):
                     f = (t - t0) / (t1 - t0)
                     x, y, z = x + dx * f, y + dy * f, z + dz * f
         return (x, y, z)
@@ -88,6 +90,24 @@ class Player:
     def energy_at(self, t: float) -> float | None:
         i = bisect_right(self.track.energy_t, t) - 1
         return None if i < 0 else self.track.energy_v[i]
+
+
+def _copy_windows(copies: list[dict], duration: float) -> dict[str, list[tuple[float, float, str]]]:
+    """uid -> [(start_s, end_s, copied hero name)] from viewer.copies loki_copy_started/_ended pairs."""
+    out: dict[str, list] = {}
+    open_: dict[str, tuple[float, str]] = {}
+    for c in sorted(copies, key=lambda c: c.get("time_s") or 0.0):
+        uid, t = str(c.get("uid")), c.get("time_s")
+        if t is None:
+            continue
+        if c.get("kind") == "loki_copy_started":
+            open_[uid] = (float(t), c.get("copied_hero_name") or hero_name(c.get("copied_hero_id")) or "")
+        elif c.get("kind") == "loki_copy_ended" and uid in open_:
+            a, name = open_.pop(uid)
+            out.setdefault(uid, []).append((a, float(t), name))
+    for uid, (a, name) in open_.items():
+        out.setdefault(uid, []).append((a, duration, name))
+    return out
 
 
 def ahead_m(pos, team_c, enemy_c) -> float | None:
@@ -130,19 +150,26 @@ class Match:
         self.manifest = m
         self.duration = float(m["duration_s"])
         viewer = m["viewer"]
+        opts = m.get("decode_options") or {}
+        gap = float(opts.get("movement_gap_s") or MOVEMENT_GAP_S)
+        disc = float(opts.get("discontinuity_speed_cm_s") or DISCONTINUITY_CM_S)
+        # Loki's ult copies another hero; observed_heroes records the copy as if it were a hero swap.
+        self.copies = _copy_windows(viewer.get("copies") or [], self.duration)
         self.players: list[Player] = []
         for i, mp in enumerate(m["players"]):
             vp = viewer["players"][i]
             if str(vp["uid"]) != str(mp["uid"]):
                 raise ValueError("manifest players and viewer players are out of order")
-            heroes = [(float(t), int(h)) for t, h in vp.get("observed_heroes", [])]
+            windows = self.copies.get(str(mp["uid"]), [])
+            heroes = [(float(t), int(h)) for t, h in vp.get("observed_heroes", [])
+                      if not any(a <= float(t) < b for a, b, _ in windows)]
             if not heroes and vp.get("first_track_hero"):
                 heroes = [(0.0, int(vp["first_track_hero"]))]
             self.players.append(Player(
                 index=i, uid=str(mp["uid"]), name=mp["name"], camp=int(mp["camp"]), heroes=heroes,
-                deaths=[list(map(float, d)) for d in vp.get("deaths", [])],
+                deaths=[[None if x is None else float(x) for x in d] for d in vp.get("deaths", []) if d and d[0] is not None],
                 revivals=[(float(r[1]), float(r[0])) for r in vp.get("revivals", []) if len(r) >= 2],
-                track=Track(),
+                track=Track(), movement_gap_s=gap, discontinuity_cm_s=disc,
             ))
         # Events: the viewer merges manifest.timeline with viewer.events, de-duplicated by id.
         events = {e["id"]: e for e in m.get("timeline", [])}
@@ -176,16 +203,17 @@ class Match:
         return sum(max(0.0, min(b, y) - max(a, x)) for x, y in self.live)
 
     def _load_chunks(self) -> None:
-        for path in self.replay.chunk_paths:
-            chunk = read_chunk_file(path)
+        # _merge expects chunks in time order; don't rely on the manifest listing them sorted.
+        chunks = sorted((read_chunk_file(p) for p in self.replay.chunk_paths), key=lambda c: c.start_s)
+        for chunk in chunks:
             for idx, secs in chunk.by_player().items():
                 if idx >= len(self.players):
                     continue
                 tr = self.players[idx].track
-                if Kind.POS_T in secs:
+                if Kind.POS_T in secs and all(k in secs for k in (Kind.POS_X, Kind.POS_Y, Kind.POS_Z, Kind.POS_SEG, Kind.POS_ACTOR)):
                     cols = [secs[k].values() for k in (Kind.POS_X, Kind.POS_Y, Kind.POS_Z, Kind.POS_SEG, Kind.POS_ACTOR)]
                     _merge(tr.pos_t, [tr.x, tr.y, tr.z, tr.seg, tr.actor], secs[Kind.POS_T].values(), cols)
-                if Kind.ENERGY_T in secs:
+                if Kind.ENERGY_T in secs and Kind.ENERGY_V in secs:
                     _merge(tr.energy_t, [tr.energy_v], secs[Kind.ENERGY_T].values(), [secs[Kind.ENERGY_V].values()])
                 for k, name in enumerate(STAT_NAMES):
                     kt = Kind.STAT_T + 2 * k
@@ -227,6 +255,9 @@ class Match:
         matches = [p for p in self.players if p.name.lower() == who.lower()]
         if len(matches) == 1:
             return matches[0]
+        if len(matches) > 1:
+            raise KeyError(f"player name {who!r} is ambiguous; use the uid: "
+                           + ", ".join(f"{p.name} ({p.uid})" for p in matches))
         names = ", ".join(f"{p.name} ({p.uid})" for p in self.players)
         raise KeyError(f"player {who!r} not found in this match; players: {names}")
 
@@ -331,7 +362,7 @@ def analyze(match: Match, player: Player, interval: float = 1.0) -> dict:
     deaths = []
     for d in player.deaths:
         t = d[0]
-        pos = (d[2], d[3], d[4]) if len(d) >= 5 else player.pos_at(t - 0.05, require_alive=False)
+        pos = (d[2], d[3], d[4]) if len(d) >= 5 and None not in d[2:5] else player.pos_at(t - 0.05, require_alive=False)
         kill = min(kills_on_me, key=lambda e: abs(e["time_s"] - t), default=None)
         if kill and abs(kill["time_s"] - t) > 1.0:
             kill = None
@@ -445,7 +476,9 @@ def analyze(match: Match, player: Player, interval: float = 1.0) -> dict:
         "result": result(match, player),
         "player": {"name": player.name, "uid": player.uid, "camp": player.camp, "scoreboard": scoreboard(player),
                    "hero_timeline": [{"time_s": round(t, 2), "hero": hero_name(h)} for t, h in player.heroes],
-                   "hero_time": hero_time(match, player)},
+                   "hero_time": hero_time(match, player), "hero_totals": hero_totals(match, player),
+                   "loki_copies": [{"start_s": round(a, 2), "end_s": round(b, 2), "start": clock(a), "end": clock(b),
+                                    "copied_hero": n} for a, b, n in match.copies.get(player.uid, [])]},
         "live_intervals": [{"start_s": round(a, 2), "end_s": round(b, 2), "start": clock(a), "end": clock(b)}
                            for a, b in match.live],
         "team_spacing": spacing,
@@ -472,6 +505,17 @@ def hero_time(match: Match, player: Player) -> list[dict]:
         out.append({"hero": hero_name(h), "from_s": round(t, 2), "to_s": round(end, 2), "from": clock(t), "to": clock(end),
                     "seconds": round(end - t, 1), "live_seconds": round(match.live_seconds(t, end), 1)})
     return out
+
+
+def hero_totals(match: Match, player: Player) -> list[dict]:
+    """hero_time summed per hero (a hero played in several stints appears once), most-played first."""
+    tot: dict[str, list[float]] = {}
+    for seg in hero_time(match, player):
+        t = tot.setdefault(seg["hero"] or "", [0.0, 0.0])
+        t[0] += seg["seconds"]
+        t[1] += seg["live_seconds"]
+    return [{"hero": h, "seconds": round(a, 1), "live_seconds": round(b, 1)}
+            for h, (a, b) in sorted(tot.items(), key=lambda kv: -kv[1][1])]
 
 
 def team_spacing(match: Match, player: Player) -> list[dict]:

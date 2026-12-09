@@ -22,6 +22,22 @@ CSV_TABLES = {
     "positions_raw": "positions_raw",
 }
 
+# Header for tables that can have no rows (no deaths, kills or ults), so the CSV still has its columns.
+EMPTY_HEADERS = {
+    "deaths": "time_s,clock,hero,killer_name,killer_uid,killer_hero,kill_reason,position_x,position_y,position_z,"
+              "pixel_x,pixel_y,killer_position_x,killer_position_y,killer_position_z,distance_to_killer_m,"
+              "nearest_teammate,nearest_teammate_hero,nearest_teammate_m,teammates_alive,centroid_teammates,"
+              "team_centroid_x,team_centroid_y,team_centroid_z,distance_to_team_centroid_m,enemy_centroid_x,"
+              "enemy_centroid_y,enemy_centroid_z,distance_to_enemy_centroid_m,ahead_of_team_m,nearest_enemy_m,"
+              "ult_charge,revived_at_s",
+    "kills": "time_s,clock,hero,victim_name,victim_uid,victim_hero,kill_reason,position_x,position_y,position_z,"
+             "victim_position_x,victim_position_y,victim_position_z,distance_m",
+    "ult_usage": "start_s,clock,end_s,duration_s,hero,ability_id,charge_before,position_x,position_y,position_z,"
+                 "pixel_x,pixel_y,teammates_alive,centroid_teammates,distance_to_team_centroid_m,enemies_alive,"
+                 "distance_to_enemy_centroid_m,ahead_of_team_m",
+    "ult_charge": "time_s,charge",
+}
+
 
 def _is_coords(v) -> bool:
     return (
@@ -50,11 +66,11 @@ def _flat(row: dict) -> tuple[dict, set[str]]:
     return out, expanded
 
 
-def write_csv(path: Path, rows: list[dict]) -> None:
+def write_csv(path: Path, rows: list[dict], empty_header: str = "") -> None:
     pairs = [_flat(r) for r in rows]
     expanded = set().union(*(e for _, e in pairs)) if pairs else set()
     flat = [{k: v for k, v in r.items() if k not in expanded} for r, _ in pairs]
-    cols: list[str] = []
+    cols: list[str] = [] if flat else [c for c in empty_header.split(",") if c]
     for r in flat:
         cols += [c for c in r if c not in cols]
     with open(path, "w", newline="") as f:
@@ -111,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
     (out / "report.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
     for key, name in CSV_TABLES.items():
         if key in data:
-            write_csv(out / f"{name}.csv", data[key])
+            write_csv(out / f"{name}.csv", data[key], EMPTY_HEADERS.get(key, ""))
 
     s = data["summary"]
     sb, res = s["scoreboard"], data["result"]
