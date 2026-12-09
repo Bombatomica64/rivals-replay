@@ -413,7 +413,7 @@ def team_spacing(match: Match, player: Player) -> list[dict]:
     for q in sorted([player, *match.teammates(player)], key=lambda q: q is not player):
         others, foes = match.teammates(q), match.enemies(q)
         dist, dist_fresh, ahead, unknown = [], [], [], 0
-        revives = [r for _, r in q.revivals]
+        revives = [q.revive_after(d[0]) or d[0] + RESPAWN_S for d in q.deaths]
         for k in range(int(match.duration / SPACING_STEP_S) + 1):
             t = k * SPACING_STEP_S
             if not match.is_live(t) or not q.alive_at(t):

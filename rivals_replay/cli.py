@@ -23,22 +23,37 @@ CSV_TABLES = {
 }
 
 
-def _flat(row: dict) -> dict:
+def _is_coords(v) -> bool:
+    return (
+        isinstance(v, (list, tuple))
+        and 1 <= len(v) <= 3
+        and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v)
+    )
+
+
+def _flat(row: dict) -> tuple[dict, set[str]]:
     out = {}
+    expanded: set[str] = set()
     for k, v in row.items():
         if isinstance(v, dict):
+            expanded.add(k)
             for kk, vv in v.items():
                 out[f"{k}_{kk}"] = vv
-        elif isinstance(v, (list, tuple)):
+        elif _is_coords(v):
+            expanded.add(k)
             for kk, vv in zip(("x", "y", "z"), v):
                 out[f"{k}_{kk}"] = vv
+        elif isinstance(v, (list, tuple)):
+            out[k] = ", ".join(str(x) for x in v)
         else:
             out[k] = v
-    return out
+    return out, expanded
 
 
 def write_csv(path: Path, rows: list[dict]) -> None:
-    flat = [_flat(r) for r in rows]
+    pairs = [_flat(r) for r in rows]
+    expanded = set().union(*(e for _, e in pairs)) if pairs else set()
+    flat = [{k: v for k, v in r.items() if k not in expanded} for r, _ in pairs]
     cols: list[str] = []
     for r in flat:
         cols += [c for c in r if c not in cols]

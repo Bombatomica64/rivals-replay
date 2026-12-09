@@ -203,7 +203,7 @@ def _prepare(match_id: str, http: _Http) -> dict:
             ev = json.loads("\n".join(buf))
             buf = []
             last = ev
-            prog = ev.get("progress") or ev.get("stream", {}).get("available_s")
+            prog = ev.get("progress") or (ev.get("stream") or {}).get("available_s")
             print(f"  prepare: {ev.get('state')} {prog if prog is not None else ''}", file=sys.stderr)
             if ev.get("state") == "failed":
                 raise SourceError(f"replay preparation failed: {ev.get('error') or ev}")

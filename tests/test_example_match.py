@@ -111,6 +111,10 @@ class ExampleMatch(unittest.TestCase):
         for row in spacing:  # everyone is sampled for most of the ~284 s of live play
             self.assertGreater(row["seconds_sampled"], 150, row["name"])
             self.assertIsNotNone(row["avg_distance_to_team_centroid_m"])
+        # Deaths without a revival record (e.g. Thomas hagen, XIV) still have their 15 s respawn walk excluded.
+        by_name = {r["name"]: r for r in spacing}
+        self.assertLess(by_name["XIV"]["avg_distance_excl_respawn_walk_m"], 20.0)
+        self.assertLess(by_name["Thomas hagen"]["avg_distance_excl_respawn_walk_m"], 13.8)
 
     def test_cli_writes_json_and_csv(self):
         with tempfile.TemporaryDirectory() as out:
@@ -123,7 +127,13 @@ class ExampleMatch(unittest.TestCase):
                 rows = list(csv.DictReader(f))
             self.assertEqual(len(rows), 6)
             self.assertIn("nearest_teammate_m", rows[0])
-            for name in ("timeline", "kills", "ult_usage", "ult_charge", "positions_raw"):
+            self.assertNotIn("killer_position", rows[0])
+            with open(folder / "team_spacing.csv") as f:
+                sp_rows = {r["name"]: r for r in csv.DictReader(f)}
+            self.assertIn("heroes", sp_rows["XIV"])
+            self.assertNotIn("heroes_x", sp_rows["XIV"])
+            self.assertIn("Nightcrawler", sp_rows["XIV"]["heroes"])
+            for name in ("timeline", "kills", "ult_usage", "ult_charge", "team_spacing", "positions_raw"):
                 self.assertTrue((folder / f"{name}.csv").exists(), name)
 
 
