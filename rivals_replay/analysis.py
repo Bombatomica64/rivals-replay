@@ -7,7 +7,7 @@ from bisect import bisect_right
 from dataclasses import dataclass, field
 
 from .heroes import hero_name
-from .rrv3 import Kind, read_chunk_file
+from .rrv3 import STAT_NAMES, Kind, read_chunk_file
 from .source import Replay
 
 # Same rules the viewer uses (manifest decode_options / playback-*.js).
@@ -37,6 +37,7 @@ class Track:
     actor: list[int] = field(default_factory=list)
     energy_t: list[float] = field(default_factory=list)
     energy_v: list[float] = field(default_factory=list)
+    stats: dict[str, tuple[list[float], list[float]]] = field(default_factory=dict)  # name -> (times, values)
 
 
 @dataclass
@@ -186,6 +187,11 @@ class Match:
                     _merge(tr.pos_t, [tr.x, tr.y, tr.z, tr.seg, tr.actor], secs[Kind.POS_T].values(), cols)
                 if Kind.ENERGY_T in secs:
                     _merge(tr.energy_t, [tr.energy_v], secs[Kind.ENERGY_T].values(), [secs[Kind.ENERGY_V].values()])
+                for k, name in enumerate(STAT_NAMES):
+                    kt = Kind.STAT_T + 2 * k
+                    if kt in secs and kt + 1 in secs:
+                        st, sv = tr.stats.setdefault(name, ([], []))
+                        _merge(st, [sv], secs[kt].values(), [secs[kt + 1].values()])
 
     def _map_info(self) -> dict:
         info = {"map_id": self.manifest.get("map_id"), "asset_name": None, "image_url": None}
@@ -248,6 +254,64 @@ def _r(v, nd=1):
 
 def _xyz(p):
     return None if p is None else {"x": _r(p[0]), "y": _r(p[1]), "z": _r(p[2])}
+
+
+def scoreboard(player: Player) -> dict:
+    """Final value of each per-player stat track (the in-game scoreboard); None when the replay has no track."""
+    out = {}
+    for name in STAT_NAMES:
+        st = player.track.stats.get(name)
+        v = st[1][-1] if st and st[1] else None
+        out[name] = None if v is None else (round(v, 3) if name == "accuracy" else int(round(v)))
+    return out
+
+
+def _winner_events(match: Match, suffix: str) -> list[dict]:
+    return [e for e in match.events
+            if e["kind"].endswith(suffix) and str(e.get("payload", {}).get("source", "")).endswith("FinalWinnerSide")]
+
+
+def result(match: Match, player: Player) -> dict:
+    """Round and match outcome for the player's team.
+
+    `*_round_ended` / `*_match_ended` events with source `...FinalWinnerSide` carry the winning battle side
+    (0/1) in `to`. The team's battle side in each round is read from kill-feed payloads involving anyone of
+    its camp; sides swap between rounds (`sides_changed`). The side→winner mapping is inferred, not documented.
+    """
+    camp = {q.uid: q.camp for q in match.players}
+    kills = [e for e in match.events if e["kind"] == "kill"]
+
+    def side_between(a: float, b: float) -> int | None:
+        for e in kills:
+            if not a < e["time_s"] <= b or not match.is_live(e["time_s"]):
+                continue  # kills between rounds can precede the side swap
+            p = e.get("payload", {})
+            for role in ("source", "target"):
+                if camp.get(str(p.get(f"{role}_uid"))) == player.camp and p.get(f"{role}_battle_side") is not None:
+                    return int(p[f"{role}_battle_side"])
+        return None
+
+    rounds, prev, last_side = [], 0.0, None
+    for e in _winner_events(match, "_round_ended"):
+        t, winner = e["time_s"], e["payload"].get("to")
+        side = side_between(prev, t)
+        if side is None and last_side is not None:
+            side = 1 - last_side  # no kill involving the team this round: assume the usual swap
+        rounds.append({"round": e["payload"].get("round") or len(rounds) + 1, "end_s": round(t, 2), "end": clock(t),
+                       "team_battle_side": side, "winner_battle_side": None if winner is None else int(winner),
+                       "won": None if side is None or winner is None else int(winner) == side})
+        prev, last_side = t, side
+    end = _winner_events(match, "_match_ended")
+    won = None
+    if end and end[-1]["payload"].get("to") is not None and rounds and rounds[-1]["team_battle_side"] is not None:
+        won = int(end[-1]["payload"]["to"]) == rounds[-1]["team_battle_side"]  # match ends with the last round
+    elif rounds and all(r["won"] is not None for r in rounds):
+        w = sum(r["won"] for r in rounds)
+        won = None if 2 * w == len(rounds) else 2 * w > len(rounds)
+    return {"outcome": {True: "win", False: "loss", None: "unknown"}[won],
+            "rounds_won": sum(1 for r in rounds if r["won"]), "rounds_lost": sum(1 for r in rounds if r["won"] is False),
+            "rounds": rounds,
+            "note": "inferred: FinalWinnerSide value compared with the team's battle side from kill-feed payloads"}
 
 
 def analyze(match: Match, player: Player, interval: float = 1.0) -> dict:
@@ -364,7 +428,8 @@ def analyze(match: Match, player: Player, interval: float = 1.0) -> dict:
     ult_charge = [{"time_s": round(t, 3), "charge": _r(v, 2)} for t, v in zip(tr.energy_t, tr.energy_v)]
 
     def roster(group):
-        return [{"name": q.name, "uid": q.uid, "heroes": sorted({hero_name(h) or "" for _, h in q.heroes})} for q in group]
+        return [{"name": q.name, "uid": q.uid, "heroes": sorted({hero_name(h) or "" for _, h in q.heroes}),
+                 "scoreboard": scoreboard(q)} for q in group]
 
     spacing = team_spacing(match, player)
     m = match.manifest
@@ -373,17 +438,20 @@ def analyze(match: Match, player: Player, interval: float = 1.0) -> dict:
             "label": match.replay.label, "duration_s": round(match.duration, 2), "duration": clock(match.duration),
             "objective_mode": m.get("objective_mode"), "map": match.map_info,
             "game_branch": m.get("branch"), "decoder_version": m.get("decoder_version"),
+            "decoder_warnings": list(m.get("warnings") or []),
             "coordinate_units": "Unreal world centimetres (x, y, z); distances are horizontal, in metres",
             "time_base": "seconds since replay start; 'clock' is mm:ss of the same value (matches the viewer)",
         },
-        "player": {"name": player.name, "uid": player.uid, "camp": player.camp,
+        "result": result(match, player),
+        "player": {"name": player.name, "uid": player.uid, "camp": player.camp, "scoreboard": scoreboard(player),
                    "hero_timeline": [{"time_s": round(t, 2), "hero": hero_name(h)} for t, h in player.heroes],
                    "hero_time": hero_time(match, player)},
         "live_intervals": [{"start_s": round(a, 2), "end_s": round(b, 2), "start": clock(a), "end": clock(b)}
                            for a, b in match.live],
         "team_spacing": spacing,
         "teammates": roster(mates), "enemies": roster(foes),
-        "summary": {"deaths": len(deaths), "kills": len(kills), "ults": len(ults),
+        "summary": {"deaths": len(deaths), "kills": len(kills),  # kill-feed final blows, not scoreboard kills
+                    "scoreboard": scoreboard(player), "ults": len(ults),
                     "avg_distance_to_team_centroid_m": spacing[0]["avg_distance_to_team_centroid_m"],  # live + alive only
                     "avg_nearest_teammate_at_death_m": _avg([d["nearest_teammate_m"] for d in deaths])},
         "deaths": deaths, "kills": kills, "ult_usage": ults,

@@ -40,7 +40,7 @@ Useful flags:
 
 Outputs are written to `<out>/<label>_<player>/` (sanitized folder name):
 
-- `report.json` — primary machine-readable output: `match`, `player` (`hero_timeline`, `hero_time`), `live_intervals`, `team_spacing`, `teammates`, `enemies`, `summary`, `deaths`, `kills`, `ult_usage`, `timeline`, `ult_charge`, and `positions_raw` (unless `--no-raw`).
+- `report.json` — primary machine-readable output: `match`, `player` (`hero_timeline`, `hero_time`), `result`, `live_intervals`, `team_spacing`, `teammates`, `enemies` (each with `scoreboard`), `summary`, `deaths`, `kills`, `ult_usage`, `timeline`, `ult_charge`, and `positions_raw` (unless `--no-raw`).
 - `deaths.csv`, `kills.csv`, `ult_usage.csv`, `team_spacing.csv` — compact per-event / per-teammate tables.
 - `timeline.csv`, `ult_charge.csv`, `positions_raw.csv` — dense time series (inspect selectively; `positions_raw.csv` can have thousands of rows).
 
@@ -48,5 +48,5 @@ Key conventions (full list in `README.md`):
 - Times are seconds from replay start; `clock` is `mm:ss` matching the web viewer.
 - Coordinates are Unreal centimetres; all `*_m` distances and `ahead_of_team_m` are horizontal (x/y) in metres.
 - `team_spacing` and `summary.avg_distance_to_team_centroid_m` cover **live** (`MatchState == 4`) and **alive** time only.
-- `kills` / `summary.kills` come from kill-feed events (final blows), not scoreboard KOs.
+- `kills` / `summary.kills` come from kill-feed events (final blows), not scoreboard kills; scoreboard values are in `player.scoreboard` / `summary.scoreboard`. `result` holds the inferred win/loss and rounds; `match.decoder_warnings` the manifest warnings.
 - For a full coaching write-up from `report.json`, follow the `coaching-summary` skill.

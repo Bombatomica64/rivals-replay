@@ -114,7 +114,10 @@ def main(argv: list[str] | None = None) -> int:
             write_csv(out / f"{name}.csv", data[key])
 
     s = data["summary"]
-    print(f"{player.name} ({player.uid}) in {replay.label}: {s['deaths']} deaths, {s['kills']} kills, {s['ults']} ults")
+    sb, res = s["scoreboard"], data["result"]
+    print(f"{player.name} ({player.uid}) in {replay.label}: {res['outcome']} ({res['rounds_won']}-{res['rounds_lost']} rounds, inferred); "
+          f"scoreboard K/D/A {sb['kills']}/{sb['deaths']}/{sb['assists'] if sb['assists'] is not None else '-'}, "
+          f"{s['kills']} final blows in kill feed, {s['ults']} ults")
     for d in data["deaths"]:
         print(f"  death {d['clock']}  by {d['killer_name']} ({d['killer_hero']})  nearest teammate "
               f"{d['nearest_teammate']} {d['nearest_teammate_m']} m, team centroid {d['distance_to_team_centroid_m']} m")

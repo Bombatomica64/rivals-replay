@@ -1,19 +1,15 @@
 ---
 name: coaching-summary
-description: Turn a rivals-replay report.json (plus the replay manifest and chunk stat tracks) into the standard Marvel Rivals coaching report with match overview, death/ult/spacing tables, death aggregates, and caveats. Use when summarizing or coaching a player's match after running rivals-replay.
+description: Turn a rivals-replay report.json into the standard Marvel Rivals coaching report with match overview, death/ult/spacing tables, death aggregates, and caveats. Use when summarizing or coaching a player's match after running rivals-replay.
 ---
 
 # Coaching Summary
 
 Build the standard coaching report from `<out>/<label>_<player>/report.json`. Metric definitions live in `README.md`; do not invent data not present in the replay.
 
-## Inputs beyond `report.json`
+## Inputs
 
-Three required coaching items are not currently copied into `report.json` and should be read from the replay's local or cached folder (`~/.cache/rivals-replay/{cdn,match}/<key>/` or the local source folder) when available:
-1. **Match result & decoder warnings**: `manifest.json` (or `manifest.json.gz`).
-2. **Scoreboard K/D/A & damage/healing**: RRV3 chunk stat tracks (`Kind.STAT_T = 40..55`, `STAT_NAMES` in `rivals_replay/rrv3.py`), read with `read_chunk_file`.
-
-If the raw replay folder is unavailable, note that explicitly and omit only those items.
+Everything comes from `report.json`: `result` (outcome, per-round sides and winners), `player.scoreboard` and each roster entry's `scoreboard` (final stat-track values; `null` = no track in the replay), and `match.decoder_warnings`.
 
 ## Report structure
 
@@ -21,12 +17,8 @@ If the raw replay folder is unavailable, note that explicitly and omit only thos
 - **Map & mode**: `match.map.catalog_name` / `asset_name` (`map_id`), `match.objective_mode`.
 - **Duration & live play**: `match.duration` (`duration_s`), each `live_intervals` entry (`start`–`end`), and total live seconds.
 - **Hero time**: from `player.hero_time` (`hero`, `from`–`to`, `seconds`, `live_seconds`). Note `hero_time` is per-stint (a hero played twice appears twice — sum `live_seconds` per hero; watch for brief Loki-copy stints if the player played Loki).
-- **Result (inferred)**:
-  - Check manifest `timeline`/`viewer.events` for `*_match_ended` / `*_round_ended` events whose `payload.source` ends with `.FinalWinnerSide` (`payload.team` is `"red"`/`"blue"`), plus `sides_changed` (`BattleSideSwitched`) and `viewer.side_observations`.
-  - Because `players[]` only stores `camp` (`1`/`2`) and not initial battle side, infer which battle side (`red`/`blue`) belongs to `player.camp` at match end using round-start spawn/objective positions, chunk JSON (`hybrid_states`/`escort_states`), and cross-checking team deaths/scores. Always mark the win/loss result as **inferred**.
-- **K/D/A vs final blows**:
-  - `report.json` `summary.kills` and `kills` come from kill-feed events and count **final blows**, not Marvel Rivals scoreboard KOs.
-  - Read final chunk stat-track values (`kills`, `deaths`, `assists`, `final_blows`, `damage`, `damage_taken`, `healing`, `accuracy`) per player from `Kind.STAT_T + 2k / 41 + 2k` and report scoreboard K/D/A alongside kill-feed final blows.
+- **Result (inferred)**: `result.outcome` (`win`/`loss`/`unknown`) and `result.rounds_won`–`rounds_lost`; each `result.rounds[]` has `team_battle_side`, `winner_battle_side`, `won`. The point score is not in the replay. Always mark the result as **inferred**.
+- **K/D/A vs final blows**: report `player.scoreboard` (`kills`/`deaths`/`assists`, `final_blows`, `damage`, `damage_taken`, `healing`) and say that `summary.kills` / `kills` are kill-feed **final blows** (should equal `scoreboard.final_blows`), not scoreboard kills. Report `null` stats as "not recorded".
 
 ### 2. Per-death table (`deaths`)
 Include one row per death:
@@ -64,5 +56,5 @@ Table for the player and every teammate (live + alive time only):
 
 ### 6. Caveats (always include)
 1. **Position gaps**: report `seconds_alive_without_position` for the player (and teammates with large gaps) and identify any notable live-and-alive gaps in `timeline` (`live == true`, `alive == true`, `x == null`).
-2. **Inferred result**: state clearly that the match winner is inferred from `FinalWinnerSide` + side switches/positions rather than a direct team-winner field.
-3. **Decoder warnings**: quote `manifest["warnings"]` verbatim.
+2. **Inferred result**: state clearly that the outcome is inferred (`result.note`): `FinalWinnerSide` compared with the team's battle side from kill-feed payloads.
+3. **Decoder warnings**: quote `match.decoder_warnings` verbatim.

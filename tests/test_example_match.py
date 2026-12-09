@@ -123,6 +123,15 @@ class ExampleMatch(unittest.TestCase):
             folder = Path(out) / "50569443637_bombatomica"
             report = json.loads((folder / "report.json").read_text())
             self.assertEqual(report["summary"]["deaths"], 6)
+            sb = report["player"]["scoreboard"]
+            self.assertEqual((sb["kills"], sb["deaths"], sb["final_blows"]), (2, 6, 2))
+            self.assertEqual(sb["final_blows"], report["summary"]["kills"])  # kill feed = final blows
+            self.assertIsNone(sb["assists"])  # no assists track for him in this replay
+            self.assertTrue(all("scoreboard" in q for q in report["teammates"] + report["enemies"]))
+            res = report["result"]
+            self.assertEqual((res["outcome"], res["rounds_won"], res["rounds_lost"]), ("loss", 0, 2))
+            self.assertEqual([(r["team_battle_side"], r["winner_battle_side"]) for r in res["rounds"]], [(0, 1), (1, 0)])
+            self.assertEqual(len(report["match"]["decoder_warnings"]), 4)
             with open(folder / "deaths.csv") as f:
                 rows = list(csv.DictReader(f))
             self.assertEqual(len(rows), 6)

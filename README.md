@@ -49,7 +49,7 @@ after 7 days, so keep the cache (or copy the folder) for matches you want to com
 
 | file | contents |
 | --- | --- |
-| `report.json` | everything below plus match/map info, rosters, hero timeline, summary |
+| `report.json` | everything below plus match/map info and decoder warnings, inferred result (rounds, win/loss), scoreboard stats for every player, rosters, hero timeline, summary |
 | `timeline.csv` | one row per `--interval` s: alive, hero, x/y/z, map pixel px/py, ult charge, teammate centroid, teammates alive, distance to teammate centroid / nearest teammate / enemy centroid |
 | `deaths.csv` | time, killer (name, uid, hero), kill_reason, position, killer position and distance, nearest teammate and distance, teammates alive, distance to teammate centroid, nearest enemy, ult charge, revive time |
 | `ult_usage.csv` | start/end, hero, ability id, charge before, position, teammates/enemies alive, distance to both centroids |
@@ -57,6 +57,16 @@ after 7 days, so keep the cache (or copy the folder) for matches you want to com
 | `kills.csv` | the player's kills with victim, positions and distance |
 | `team_spacing.csv` | the player and each teammate: average distance to their teammates' centroid and average `ahead_of_team_m`, over live time while alive (also without the first 15 s after each respawn) |
 | `positions_raw.csv` | the full-rate position track (~20 Hz; `--no-raw` skips it) |
+
+**Scoreboard vs kill feed.** `scoreboard` (on `player`, `summary` and each roster entry) is the final value of each
+stat track in the chunks: kills, deaths, assists, final_blows, damage, damage_taken, healing, accuracy; `null` when
+the replay has no track for it (assists and healing are sometimes missing). `kills` / `summary.kills` count kill-feed
+entries, which are final blows only, so they match `scoreboard.final_blows`, not `scoreboard.kills`.
+
+**Result (inferred).** `*_round_ended` / `*_match_ended` events whose source is `...FinalWinnerSide` carry the winning
+battle side (0/1). The team's side in each round is read from kill-feed payloads during live play (sides swap between
+rounds). `result` compares the two; the mapping is inferred, and has matched every match checked so far. The point
+score is not in the replay.
 
 Conventions:
 
