@@ -20,6 +20,13 @@ CSV_TABLES = {
     "ult_charge": "ult_charge",
     "team_spacing": "team_spacing",
     "positions_raw": "positions_raw",
+    "ability_table": "abilities",
+    "ability_casts": "ability_casts",
+    "ability_cooldowns": "ability_cooldowns",
+    "ability_resources": "ability_resources",
+    "death_abilities": "death_abilities",
+    "death_ability_summary": "death_ability_summary",
+    "fights": "fights",
 }
 
 # Header for tables that can have no rows (no deaths, kills or ults), so the CSV still has its columns.
@@ -140,5 +147,12 @@ def main(argv: list[str] | None = None) -> int:
     for u in data["ult_usage"]:
         print(f"  ult   {u['clock']}  {u['hero']}  ({u['teammates_alive']} teammates alive, "
               f"{u['distance_to_team_centroid_m']} m from team centroid)")
+    if "ability_summary" in data:
+        a = data["ability_summary"]
+        print(f"  abilities: {a['fights']} fights; entry dump (all ready abilities used in the first {4:g} s): "
+              f"{a['fights_dump_all']}/{a['fights_with_2plus_ready_at_entry']}; "
+              f"deaths with every regular cooldown unavailable: {a['deaths_all_regular_unavailable']}/{a['deaths_with_regular_abilities']}")
+    elif replay.abilities_path is None:
+        print("  abilities: no abilities bundle for this replay (skipped)")
     print(f"wrote {out}/report.json and {', '.join(n + '.csv' for k, n in CSV_TABLES.items() if k in data)}")
     return 0
