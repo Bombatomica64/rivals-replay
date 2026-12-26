@@ -171,6 +171,45 @@ Conventions:
 - `px`/`py` are pixel coordinates on the map image (`match.map.image_url`), using the
   `world_to_pixel` transform from `maps/data.json`.
 
+### Abilities (casts and cooldowns)
+
+If the manifest lists an abilities bundle (an "abilities.bundle.gz" next to the chunks on the CDN), it is downloaded with the
+chunks (public CDN, sha256 checked; a failed download only skips the ability tables) and decoded into more tables. The
+bundle is the same RRV3 container as the chunks, one piece for the whole replay. See the docstring of
+"rivals_replay/abilities.py" for the section kinds; short version, per player:
+
+- an **ability table** (ability id per slot; ids >= 100000 are hero id * 100 + skill * 10 + variant, ids ending in 71 are the
+  ultimate, 3-digit and 2000xx ids are shared actions of unknown meaning),
+- **casts**: one interval (start, end) per use of an ability,
+- **cooldowns**: rows (start, segment end, projected end, length in s). Segments are cut at death/respawn; the projected end
+  does not change, so the cooldown keeps running while dead,
+- **resources** (SkillEnergy..., value over time) and **windows** (validity windows of an ability slot).
+
+Not decoded: the second table column (one number per ability, "unknown_aux" in abilities.csv), the flag of the resource rows,
+and the exact meaning of the windows. Ability names are not in the file; "rivals_replay/ability_names.py" holds the ones that
+could be mapped from third-party pages, each with its source (a name inferred from a unique cooldown length is marked as such).
+
+New outputs: "abilities.csv" (table, role, number of casts, cooldown length), "ability_casts.csv", "ability_cooldowns.csv",
+"ability_resources.csv", "death_abilities.csv" (state of each regular cooldown ability at every death: ready / cooldown with
+seconds left / active, i.e. cast but the cooldown row has not started), "death_ability_summary.csv" (one row per death),
+"fights.csv" (see below). The report has the same tables plus "ability_summary".
+
+Definitions (constants at the top of "abilities.py"):
+
+- **regular cooldown ability**: a cooldown row of at least 3 s, at least 3 casts, and cooldown rows for at least half of its
+  casts. Shield-break style cooldowns (rows far rarer than casts) are "cooldown_rare" and 0.5 s rows are "short_cooldown";
+  neither counts as "regular". The ultimate is identified by the ability_id of the manifest's ultimate events.
+- **ready / on cooldown / active** at time t: on cooldown if a cooldown row (start - 0.25 s at deaths, to the larger of
+  segment end and projected end) covers t. "active" means the ability was cast at most 10 s before a cooldown row that
+  starts later (e.g. an ability whose cooldown only starts when its effect ends, as observed for 106605); it is not ready.
+- **fight**: damage dealt or taken by the player (the cumulative damage and damage_taken tracks) separated by at most 4 s,
+  inside one live round, with at least 300 damage dealt + taken. This is a heuristic for "his" fights, not a team-fight
+  detector; a tank under constant poke yields long fights.
+- **entry window**: from 2 s before the first damage of the fight to 4 s after. "dump_all": at least 2 regular abilities were
+  ready 2 s before the fight and all of them were cast in the entry window; "dump_2plus": at least 2 ready abilities cast in
+  it. "entry_share": share of the fight's regular casts that fall in the entry window. "idle_after_entry": time after the
+  entry window with no regular ability ready.
+
 ## Tests
 
 ```sh
@@ -257,8 +296,8 @@ does not decode the export bundle.
 
 ## Known gaps
 
-- `abilities.bundle` (cooldowns and per-ability activity, the same `RRV3` container, kinds 0–43) and
-  the `stats`/`export` bundles are not parsed.
+- The `stats`/`export` bundles are not parsed. The abilities bundle is, but its second table column, the resource flag,
+  the validity windows' exact meaning, and ability names (only a few ids are mapped, see Abilities) are not known.
 - `kill_reason` is passed through raw (values seen: 1, 65, 129); its bit meanings are unknown.
 - Some stretches have no position samples. For bombatomica: 421.9–480.6 s is the gap between rounds
   (round 1 ends at 421.2 s, round 2 setup, hero swap at 480.6 s); 355.4–359.9 s, straight after the
