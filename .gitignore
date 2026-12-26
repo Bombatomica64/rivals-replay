@@ -1,4 +1,8 @@
 out/
+decoded/
 __pycache__/
 *.pyc
 *.part
+.pytest_cache/
+*.egg-info/
+.venv/

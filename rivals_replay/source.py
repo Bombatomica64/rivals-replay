@@ -281,6 +281,10 @@ def resolve(source: str, token: str | None = None, cookie: str | None = None,
     p = Path(source)
     if p.is_file() and p.name.startswith("manifest"):
         p = p.parent
+    if p.is_file():
+        raise SourceError(
+            f"{source} is a file, but not a Rivals Vision RVREC record or a manifest.json; "
+            "pass a match ID, CDN URL, replay folder, or RVREC file")
     if not p.is_dir():
         raise SourceError(f"source is not a match ID, CDN URL or folder: {source}")
     return from_folder(p, cache)
