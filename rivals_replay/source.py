@@ -91,6 +91,7 @@ class Replay:
     chunk_paths: list[Path]
     maps: dict | None
     label: str  # match id or folder name
+    abilities_path: Path | None = None  # abilities.bundle.gz, when the manifest lists it and it could be fetched
 
 
 def _chunk_filename(i: int, chunk: dict) -> str:
@@ -156,6 +157,45 @@ def _download_chunks(manifest: dict, folder: Path, http: _Http) -> None:
         tmp.replace(p)
 
 
+def _ensure_bundle(manifest: dict, folder: Path, http: "_Http | None", name: str) -> Path | None:
+    """Locate (and, with network access, download and sha256-check) one of the manifest's *.bundle.gz files.
+
+    A bundle that is missing or fails to download is a warning, not an error: the chunk analysis does not need it.
+    """
+    b = (manifest.get("bundles") or {}).get(name)
+    if not isinstance(b, dict) or not b.get("file"):
+        return None
+    fname = str(b["file"])
+    if "/" in fname or fname.startswith("."):
+        raise SourceError(f"unsafe bundle file name in manifest: {fname!r}")
+    p = folder / fname
+    want = b.get("sha256")
+    if p.exists() and (not want or _sha256(p) == want):
+        return p
+    if http is None:
+        if p.exists():
+            print(f"warning: {p} does not match the manifest checksum; ignoring the {name} bundle", file=sys.stderr)
+        return None
+    url = str(b.get("url") or "")
+    if url.startswith("/replays/"):
+        url = API + url
+    elif not url.startswith(CDN + "/replays/"):
+        print(f"warning: refusing {name} bundle URL outside the RivalsData CDN/API: {url}", file=sys.stderr)
+        return None
+    try:
+        data = http.get(url)
+    except SourceError as e:
+        print(f"warning: {name} bundle not downloaded: {e}", file=sys.stderr)
+        return None
+    if want and hashlib.sha256(data).hexdigest() != want:
+        print(f"warning: checksum mismatch for the {name} bundle ({url}); ignoring it", file=sys.stderr)
+        return None
+    tmp = p.with_suffix(".part")
+    tmp.write_bytes(data)
+    tmp.replace(p)
+    return p
+
+
 def _finish(folder: Path, manifest: dict, cache: Path, http: _Http | None, label: str,
             refresh: bool = False) -> Replay:
     if http is not None:
@@ -168,7 +208,8 @@ def _finish(folder: Path, manifest: dict, cache: Path, http: _Http | None, label
         if http is None and c.get("sha256") and _sha256(p) != c["sha256"]:
             raise SourceError(f"checksum mismatch for {p} (corrupt or from another replay)")
         paths.append(p)
-    return Replay(folder, manifest, paths, _load_maps(folder, cache, http, refresh), label)
+    return Replay(folder, manifest, paths, _load_maps(folder, cache, http, refresh), label,
+                  abilities_path=_ensure_bundle(manifest, folder, http, "abilities"))
 
 
 def from_folder(folder: str | Path, cache: Path | None = None) -> Replay:

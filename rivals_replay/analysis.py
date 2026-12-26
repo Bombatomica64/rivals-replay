@@ -6,8 +6,11 @@ import math
 from bisect import bisect_right
 from dataclasses import dataclass, field
 
+import sys
+
+from .abilities import analyze_abilities, load_bundle
 from .heroes import hero_name
-from .rrv3 import STAT_NAMES, Kind, read_chunk_file
+from .rrv3 import STAT_NAMES, ChunkError, Kind, read_chunk_file
 from .source import Replay
 
 # Same rules the viewer uses (manifest decode_options / playback-*.js).
@@ -177,6 +180,12 @@ class Match:
         events.update({e["id"]: e for e in viewer.get("intervals", [])})
         self.events = sorted(events.values(), key=lambda e: e["time_s"])
         self._load_chunks()
+        self.abilities = None
+        if replay.abilities_path:
+            try:
+                self.abilities = load_bundle(replay.abilities_path)
+            except (ChunkError, OSError) as e:
+                print(f"warning: abilities bundle not decoded: {e}", file=sys.stderr)
         self.map_info = self._map_info()
         self.live = self._live_intervals()
 
@@ -464,6 +473,7 @@ def analyze(match: Match, player: Player, interval: float = 1.0) -> dict:
 
     spacing = team_spacing(match, player)
     m = match.manifest
+    abilities = analyze_abilities(match, player, deaths, ults) if match.abilities is not None else {}
     return {
         "match": {
             "label": match.replay.label, "duration_s": round(match.duration, 2), "duration": clock(match.duration),
@@ -490,6 +500,7 @@ def analyze(match: Match, player: Player, interval: float = 1.0) -> dict:
         "deaths": deaths, "kills": kills, "ult_usage": ults,
         "timeline_interval_s": interval, "timeline": timeline,
         "ult_charge": ult_charge, "positions_raw": raw_positions,
+        **abilities,
     }
 
 
