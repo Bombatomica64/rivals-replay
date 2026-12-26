@@ -5,6 +5,8 @@ description = "Download and parse RivalsData Marvel Rivals replays into per-play
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
@@ -13,7 +15,7 @@ dev = ["pytest>=7"]
 rivals-replay = "rivals_replay.dispatch:main"
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
