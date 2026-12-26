@@ -1,7 +1,7 @@
 [project]
 name = "rivals-replay"
 version = "0.1.0"
-description = "Parse RivalsData and Rivals Vision Marvel Rivals replays into per-player JSON/CSV"
+description = "Download and parse RivalsData Marvel Rivals replays into per-player JSON/CSV"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
@@ -10,7 +10,7 @@ dependencies = []
 dev = ["pytest>=7"]
 
 [project.scripts]
-rivals-replay = "rivals_replay.cli:main"
+rivals-replay = "rivals_replay.dispatch:main"
 
 [build-system]
 requires = ["setuptools>=68"]

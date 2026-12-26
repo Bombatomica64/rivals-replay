@@ -10,7 +10,6 @@ import sys
 from pathlib import Path
 
 from .analysis import Match, analyze
-from .rvrec import RvrecError, extract as extract_rvrec, format_listing, is_rvrec
 from .source import SourceError, default_cache_dir, resolve
 
 CSV_TABLES = {
@@ -87,13 +86,10 @@ def _safe(s: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="rivals-replay",
-        description="Extract per-player data (positions, deaths, ult charge, team spacing) from a RivalsData replay, "
-                    "or list/decode a Rivals Vision RVREC replay record.")
-    ap.add_argument("source", help="match ID (needs --token), CDN replay folder URL, local folder with manifest.json + chunks, "
-                                   "or a Rivals Vision RVREC record file")
+        description="Extract per-player data (positions, deaths, ult charge, team spacing) from a RivalsData replay.")
+    ap.add_argument("source", help="match ID (needs --token), CDN replay folder URL, or local folder with manifest.json + chunks")
     ap.add_argument("-p", "--player", help="player name or UID (omit to list the players)")
-    ap.add_argument("-o", "--out", default=None,
-                    help="output directory (RivalsData default: ./out; for an RVREC file, extract decoded members here)")
+    ap.add_argument("-o", "--out", default="out", help="output directory (default: ./out)")
     ap.add_argument("-i", "--interval", type=float, default=1.0, help="timeline sample interval in seconds (default 1.0)")
     ap.add_argument("--token", default=os.environ.get("RIVALSDATA_TOKEN"),
                     help="RivalsData session JWT (localStorage 'rivals.auth.jwt.v2'); env RIVALSDATA_TOKEN")
@@ -104,10 +100,6 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.interval <= 0:
         ap.error("--interval must be positive")
-
-    src_path = Path(args.source)
-    if src_path.is_file() and is_rvrec(src_path):
-        return _rvrec_main(src_path, args)
 
     try:
         replay = resolve(args.source, token=args.token, cookie=args.cookie, cache=args.cache_dir, refresh=args.refresh)
@@ -130,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
     data = analyze(match, player, interval=args.interval)
     if args.no_raw:
         data.pop("positions_raw")
-    out = Path(args.out or "out") / f"{_safe(replay.label)}_{_safe(player.name)}"
+    out = Path(args.out) / f"{_safe(replay.label)}_{_safe(player.name)}"
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
     for key, name in CSV_TABLES.items():
@@ -149,23 +141,4 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  ult   {u['clock']}  {u['hero']}  ({u['teammates_alive']} teammates alive, "
               f"{u['distance_to_team_centroid_m']} m from team centroid)")
     print(f"wrote {out}/report.json and {', '.join(n + '.csv' for k, n in CSV_TABLES.items() if k in data)}")
-    return 0
-
-
-def _rvrec_main(path: Path, args: argparse.Namespace) -> int:
-    if args.player:
-        print("error: per-player coaching reports currently run on RivalsData replays only. "
-              "Pass the RVREC file with no --player to list members and print the manifest, "
-              "or add -o DIR to extract the decoded files.", file=sys.stderr)
-        return 2
-    try:
-        print(format_listing(path))
-        if args.out:
-            written = extract_rvrec(path, args.out)
-            print(f"extracted {len(written)} members to {args.out}/")
-            for name, dest, n in written:
-                print(f"  {dest}  ({n} bytes)")
-    except (RvrecError, OSError) as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 2
     return 0

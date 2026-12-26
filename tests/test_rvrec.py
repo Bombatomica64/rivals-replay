@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from rivals_replay.cli import main
+from rivals_replay.dispatch import main
 from rivals_replay.rvrec import (
     MAGIC,
     RvrecError,
