@@ -309,3 +309,7 @@ does not decode the export bundle.
   RivalsData decoded and does not fill gaps.
 - Rivals Vision support lists, decodes, and extracts RVREC members. There is no per-player coaching
   report for RVREC files yet.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
