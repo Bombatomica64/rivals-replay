@@ -8,6 +8,84 @@ usage, and team centroid / spacing. Output is one JSON report plus CSV tables.
 
 Standard library only (Python ≥ 3.10), nothing to install.
 
+It also decodes a [Rivals Vision](https://rivalsvision.com) RVREC replay record you already saved.
+The original RivalsData usage, output conventions, and reverse-engineered format notes are unchanged
+below: [Usage](#usage), [Output](#output), [The replay format](#the-replay-format), [Known gaps](#known-gaps).
+
+## Getting started
+
+Requirements: Python 3.10 or newer. No third-party runtime packages.
+
+From the repo root, the original module form still works with nothing to install:
+
+```sh
+python -m rivals_replay tests/data/*
+```
+
+Optional install (adds a `rivals-replay` command):
+
+```sh
+git clone https://github.com/Bombatomica64/rivals-replay.git
+cd rivals-replay
+python3 -m pip install -e .
+```
+
+With uv: `uv pip install -e .`
+
+### Quickstart
+
+RivalsData, using the offline sample folder in this repo:
+
+```sh
+python -m rivals_replay tests/data/*
+python -m rivals_replay tests/data/* -p "Exact Player Name" -o out
+```
+
+The first command lists camps, UIDs, and names. Copy a name or UID from that list into the second command.
+
+Rivals Vision, using a record file you saved yourself:
+
+```sh
+python -m rivals_replay path/to/record.rvrec
+python -m rivals_replay path/to/record.rvrec -o decoded
+```
+
+The first command lists members and prints the manifest summary. The second writes the decoded members under `decoded/`.
+
+### Example output
+
+Listing a RivalsData replay:
+
+```
+replay-folder: MapAsset (mode), 564s
+  camp 1    1000000001  PlayerOne
+  camp 2    1000000002  PlayerTwo
+```
+
+A one-player report ends with a short summary, then writes files under `out/`:
+
+```
+PlayerTwo (1000000002) in replay-folder: loss (0-2 rounds, inferred); scoreboard K/D/A 2/6/-, 2 final blows in kill feed, 1 ults
+  death 03:33  by Opponent (Hero)  nearest teammate Ally 2.32 m, team centroid 3.68 m
+  ult   05:55  Hero  (5 teammates alive, 7.37 m from team centroid)
+wrote out/replay-folder_PlayerTwo/report.json and timeline.csv, deaths.csv, kills.csv, ult_usage.csv, ult_charge.csv, team_spacing.csv, positions_raw.csv
+```
+
+This tool does not log into either site for you. Per-player `report.json` / CSV coaching output is produced from RivalsData replays. An RVREC file can be listed and extracted; it is not converted into that coaching report.
+
+## Rivals Vision
+
+Open the match on [rivalsvision.com](https://rivalsvision.com), use **Watch replay**, and save the replay record file the page loads (for example from the browser DevTools Network tab). Pass that file to the CLI. This tool does not download records from Rivals Vision.
+
+A record starts with magic `RVREC`. Members are stored as `identity`, `gzip`, or `rva1`. Typical members: `manifest.json`, a tracks binary, `actions.json`, and optional `geometry-*.json` files.
+
+```sh
+python -m rivals_replay record.rvrec
+python -m rivals_replay record.rvrec -o decoded
+```
+
+`--player` remains the RivalsData coaching-report flag. The existing analysis code expects a RivalsData manifest and `RRV3` chunks, so it is not run on decoded RVREC data.
+
 ## Usage
 
 ```sh
@@ -99,6 +177,13 @@ Conventions:
 python -m unittest discover -s tests -t .
 ```
 
+The same suite, plus the RVREC decoder tests, also runs under pytest:
+
+```sh
+python3 -m pip install -e ".[dev]"
+python3 -m pytest
+```
+
 `tests/data/50569443637/` holds the example match (Shin-Shibuya, 9:23): its manifest, the 38
 chunks and the map entry. The tests check the decoder against what the web viewer shows for
 bombatomica: deaths at 03:33, 03:51, 04:14, 05:14, 06:14 and 08:56, and the ult at 05:55.
@@ -183,3 +268,5 @@ does not decode the export bundle.
   probably a game mechanic, not checked.
 - The manifest's own `warnings` say the upstream decoder is "best-effort"; the tool reports what
   RivalsData decoded and does not fill gaps.
+- Rivals Vision support lists, decodes, and extracts RVREC members. There is no per-player coaching
+  report for RVREC files yet.
