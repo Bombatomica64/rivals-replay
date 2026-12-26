@@ -6,7 +6,7 @@ Pulls per-player coaching data out of [RivalsData](https://rivalsdata.com) Marve
 positions over time, deaths (killer, position, distance to the nearest teammate), ult charge and ult
 usage, and team centroid / spacing. Output is one JSON report plus CSV tables.
 
-Standard library only (Python ≥ 3.10), nothing to install.
+Standard library only (Python 3.15), nothing to install for a source checkout.
 
 It also decodes a [Rivals Vision](https://rivalsvision.com) RVREC replay record you already saved.
 The original RivalsData usage, output conventions, and reverse-engineered format notes are unchanged
@@ -14,31 +14,31 @@ below: [Usage](#usage), [Output](#output), [The replay format](#the-replay-forma
 
 ## Getting started
 
-Requirements: Python 3.10 or newer. No third-party runtime packages.
-
-From the repo root, the original module form still works with nothing to install:
-
-```sh
-python -m rivals_replay tests/data/*
-```
-
-Optional install (adds a `rivals-replay` command):
+Requirements: Python 3.15 and [uv](https://docs.astral.sh/uv/). No third-party runtime packages.
 
 ```sh
 git clone https://github.com/Bombatomica64/rivals-replay.git
 cd rivals-replay
-python3 -m pip install -e .
+uv sync
 ```
 
-With uv: `uv pip install -e .`
+`uv sync` creates `.venv` and installs the `rivals-replay` command into it. Run commands with `uv run`.
+
+pip still works as a fallback:
+
+```sh
+python3.15 -m pip install -e .
+```
+
+From the repo root, `python3.15 -m rivals_replay` also works with nothing installed.
 
 ### Quickstart
 
 RivalsData, using the offline sample folder in this repo:
 
 ```sh
-python -m rivals_replay tests/data/*
-python -m rivals_replay tests/data/* -p "Exact Player Name" -o out
+uv run rivals-replay tests/data/*
+uv run rivals-replay tests/data/* -p "Exact Player Name" -o out
 ```
 
 The first command lists camps, UIDs, and names. Copy a name or UID from that list into the second command.
@@ -46,8 +46,8 @@ The first command lists camps, UIDs, and names. Copy a name or UID from that lis
 Rivals Vision, using a record file you saved yourself:
 
 ```sh
-python -m rivals_replay path/to/record.rvrec
-python -m rivals_replay path/to/record.rvrec -o decoded
+uv run rivals-replay path/to/record.rvrec
+uv run rivals-replay path/to/record.rvrec -o decoded
 ```
 
 The first command lists members and prints the manifest summary. The second writes the decoded members under `decoded/`.
@@ -80,8 +80,8 @@ Open the match on [rivalsvision.com](https://rivalsvision.com), use **Watch repl
 A record starts with magic `RVREC`. Members are stored as `identity`, `gzip`, or `rva1`. Typical members: `manifest.json`, a tracks binary, `actions.json`, and optional `geometry-*.json` files.
 
 ```sh
-python -m rivals_replay record.rvrec
-python -m rivals_replay record.rvrec -o decoded
+uv run rivals-replay record.rvrec
+uv run rivals-replay record.rvrec -o decoded
 ```
 
 `--player` remains the RivalsData coaching-report flag. The existing analysis code expects a RivalsData manifest and `RRV3` chunks, so it is not run on decoded RVREC data.
@@ -213,14 +213,16 @@ Definitions (constants at the top of "abilities.py"):
 ## Tests
 
 ```sh
-python -m unittest discover -s tests -t .
+uv sync --group dev
+uv run pytest
+uv run python -m unittest discover -s tests -t .
 ```
 
-The same suite, plus the RVREC decoder tests, also runs under pytest:
+pip fallback for the same tests:
 
 ```sh
-python3 -m pip install -e ".[dev]"
-python3 -m pytest
+python3.15 -m pip install -e ".[dev]"
+python3.15 -m pytest
 ```
 
 `tests/data/50569443637/` holds the example match (Shin-Shibuya, 9:23): its manifest, the 38

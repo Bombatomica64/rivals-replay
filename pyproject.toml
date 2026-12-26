@@ -3,7 +3,7 @@ name = "rivals-replay"
 version = "0.1.0"
 description = "Download and parse RivalsData Marvel Rivals replays into per-player JSON/CSV"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.15"
 dependencies = []
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -11,15 +11,19 @@ license-files = ["LICENSE"]
 [project.optional-dependencies]
 dev = ["pytest>=7"]
 
+[dependency-groups]
+dev = ["pytest>=7"]
+
 [project.scripts]
 rivals-replay = "rivals_replay.dispatch:main"
 
 [build-system]
-requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"
+requires = ["uv_build>=0.14.0,<0.15"]
+build-backend = "uv_build"
 
-[tool.setuptools]
-packages = ["rivals_replay"]
+[tool.uv.build-backend]
+module-name = "rivals_replay"
+module-root = ""
 
 [tool.ruff]
 line-length = 130
